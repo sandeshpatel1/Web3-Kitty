@@ -1,0 +1,6 @@
+# Optional: only if you don't have SQL Server installed locally.
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment: { ACCEPT_EULA: "Y", MSSQL_SA_PASSWORD: "Kitty_Dev_pw1" }
+    ports: ["1433:1433"]
