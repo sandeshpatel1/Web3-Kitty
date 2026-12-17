@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence, MotionConfig, useScroll, useTransform, useMotionTemplate } from "motion/react";
-import { LayoutDashboard, Users, Receipt, Gavel, Wallet, UserRound, ShieldCheck, Settings as Cog, CircleHelp, Bell, Search, Sun, Moon, Menu, PanelLeftClose, PanelLeftOpen, LogOut, Crown } from "lucide-react";
+import { LayoutDashboard, Users, Receipt, Gavel, Wallet, UserRound, ShieldCheck, Settings as Cog, CircleHelp, Bell, Search, Sun, Moon, Menu, PanelLeftClose, PanelLeftOpen, LogOut, Crown, Coins, ShieldAlert } from "lucide-react";
 import { api } from "./api";
 import Auth from "./Auth.jsx";
 import Pages, { stepsOf, pctOf } from "./pages.jsx";
@@ -13,11 +13,13 @@ const NAV = [
   { id: "contributions", label: "Contributions", icon: Receipt, group: "Money" },
   { id: "bids", label: "Bids & Auctions", icon: Gavel, group: "Money" },
   { id: "wallet", label: "Wallet & Payouts", icon: Wallet, group: "Money" },
+  { id: "cryptowallet", label: "Crypto Wallet", icon: Coins, group: "Money" },
   { id: "profile", label: "Profile", icon: UserRound, group: "Account" },
   { id: "kyc", label: "KYC & Bank", icon: ShieldCheck, group: "Account" },
   { id: "settings", label: "Settings", icon: Cog, group: "Account" },
   { id: "help", label: "Help & Support", icon: CircleHelp, group: "Support" },
   { id: "admin", label: "Admin Console", icon: Crown, group: "Admin", admin: true },
+  { id: "super", label: "Super Admin", icon: ShieldAlert, group: "Admin", super: true },
 ];
 const NOTES = [["Welcome to Circle", "Finish your profile to get started."], ["Add bank details", "Needed before you can receive a payout."], ["Tip", "Press Ctrl+K to jump anywhere."]];
 
@@ -102,7 +104,7 @@ function Shell({ user, onOut, theme, reduce, setReduce }) {
     const h = () => setRoute(read()); addEventListener("hashchange", h); return () => removeEventListener("hashchange", h);
   }, []);
   const go = id => { location.hash = "/" + id; setDrawer(false); window.scrollTo({ top: 0, behavior: "smooth" }); };
-  const nav = NAV.filter(n => !n.admin || user.role === "admin");
+  const nav = NAV.filter(n => (!n.admin || ["admin", "superadmin"].includes(user.role)) && (!n.super || user.role === "superadmin"));
   const cur = nav.find(n => n.id === route) || nav[0];
   const pct = profile ? pctOf(stepsOf(profile, circles)) : 0;
   const ctx = { user, profile, refresh, circles, setCircles, go, reduce, setReduce, ...theme };

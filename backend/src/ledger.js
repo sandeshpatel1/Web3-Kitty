@@ -12,7 +12,7 @@ for (const p of ["id", "cid"]) r.param(p, (req, res, next, v) => (UUID.test(v) ?
 const fail = (res, code, msg) => res.status(code).json({ error: msg });
 const audit = (req, action) => query("INSERT INTO audit_log(user_id,action,ip) VALUES($1,$2,$3)", [req.user.sub, action, req.ip]).catch(() => {});
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
-const isAdmin = async uid => (await query("SELECT role FROM users WHERE id=$1", [uid])).rows[0]?.role === "admin";
+const isAdmin = async uid => ["admin", "superadmin"].includes((await query("SELECT role FROM users WHERE id=$1", [uid])).rows[0]?.role);
 const MONTHS = { monthly: 1, quarterly: 3, yearly: 12 };
 const ERR = { not_collecting: "This cycle is not collecting payments", not_bidding: "Bidding is not open for this cycle", not_member: "You are not a member of this circle",
   already_paid: "You have already paid this cycle", already_won: "You have already received a payout", too_high: "That discount is above the circle limit" };

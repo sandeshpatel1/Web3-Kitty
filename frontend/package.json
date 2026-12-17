@@ -7,6 +7,7 @@
   "build": "vite build"
  },
  "dependencies": {
+  "ethers": "^6.13.4",
   "motion": "^11.18.0",
   "react": "^18.3.1",
   "react-dom": "^18.3.1",

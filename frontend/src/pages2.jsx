@@ -85,7 +85,7 @@ function Detail({ id, ctx }) {
       <Note err={err} msg={msg} />
       <div className="btnrow">
         {mine && k.status === "open" && <Btn onClick={() => act(`/kitties/${id}/start`, "Circle started. Cycle 1 is open for payments.")}><Play size={16} /> Start circle</Btn>}
-        {bidding && (mine || ctx.user.role === "admin") && <Btn onClick={() => act(`/cycles/${bidding.id}/close`, "Cycle closed. Winner picked.")}><Gavel size={16} /> Close cycle {bidding.cycle_no} and pick winner</Btn>}
+        {bidding && (mine || ["admin", "superadmin"].includes(ctx.user.role)) && <Btn onClick={() => act(`/cycles/${bidding.id}/close`, "Cycle closed. Winner picked.")}><Gavel size={16} /> Close cycle {bidding.cycle_no} and pick winner</Btn>}
       </div>
       {!!cycles.length && <div className="scrollx"><table className="tbl"><thead><tr><th>#</th><th>Due</th><th>Status</th><th>Winner</th><th className="r">Discount</th><th className="r">Payout</th><th>On-chain</th></tr></thead><tbody>
         {cycles.map(c => <tr key={c.id}><td>{c.cycle_no}</td><td>{c.due_date}</td><td className="cap">{c.status}</td><td>{c.winner || "-"}</td><td className="r">{c.winning_discount_pct != null ? c.winning_discount_pct + "%" : "-"}</td>

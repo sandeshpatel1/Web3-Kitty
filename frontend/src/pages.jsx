@@ -4,6 +4,8 @@ import { Receipt, Gavel, Wallet, CircleHelp, ShieldCheck, Landmark, Lock, Plus, 
 import { api } from "./api";
 import { spring, inr, useForm, Field, Btn, Tilt, Switch, Ring2 } from "./ui.jsx";
 import { Contributions, Bids, Wallet as WalletPage, Admin, CirclesPage } from "./pages2.jsx";
+import { CryptoWallet } from "./crypto.jsx";
+import { SuperAdmin } from "./super.jsx";
 
 export const stepsOf = (p, c) => [
   { id: "account", label: "Create your account", done: true, to: "profile" },
@@ -182,6 +184,6 @@ function Soon({ id }) {
 }
 
 export default function Pages({ id, ctx }) {
-  const P = { dashboard: Dashboard, circles: CirclesPage, profile: Profile, kyc: Kyc, settings: SettingsPage, contributions: Contributions, bids: Bids, wallet: WalletPage, admin: Admin }[id];
+  const P = { dashboard: Dashboard, circles: CirclesPage, profile: Profile, kyc: Kyc, settings: SettingsPage, contributions: Contributions, bids: Bids, wallet: WalletPage, admin: Admin, cryptowallet: CryptoWallet, super: SuperAdmin }[id];
   return P ? <P ctx={ctx} /> : <Soon id={id} />;
 }

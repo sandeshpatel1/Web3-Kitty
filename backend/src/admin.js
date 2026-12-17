@@ -7,7 +7,7 @@ import { hashOf, onChainHash, chainOn } from "./chain.js";
 const r = Router();
 r.use(requireAuth, async (req, res, next) => {
   const { rows: [u] } = await query("SELECT role FROM users WHERE id=$1", [req.user.sub]);
-  u?.role === "admin" ? next() : res.status(403).json({ error: "Admins only" });
+  ["admin", "superadmin"].includes(u?.role) ? next() : res.status(403).json({ error: "Admins only" });
 });
 r.param("id", (req, res, next, v) => (/^[0-9a-f-]{36}$/i.test(v) ? next() : res.status(404).json({ error: "Not found" })));
 

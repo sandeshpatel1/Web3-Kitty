@@ -10,6 +10,8 @@ import kitties from "./kitties.js";
 import profile from "./profile.js";
 import ledger from "./ledger.js";
 import admin from "./admin.js";
+import cryptoRoutes from "./crypto.js";
+import superRoutes from "./super.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -23,6 +25,8 @@ app.use("/api/auth", auth);
 app.use("/api/kitties", kitties);
 app.use("/api/profile", profile);
 app.use("/api/admin", admin);
+app.use("/api/crypto", cryptoRoutes);
+app.use("/api/super", superRoutes);
 app.use("/api", ledger);
 app.use((err, _q, s, _n) => { console.error(err); s.status(500).json({ error: "Server error" }); });
 app.listen(process.env.PORT, () => console.log(`API on :${process.env.PORT}`));
