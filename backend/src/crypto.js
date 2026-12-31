@@ -94,6 +94,7 @@ r.get("/config", async (req, res) => {
   res.json({ needsKyc, exchangeEnabled: exchangeEnabled(), minConf: cfg.minConf,
   enabled: enabled(), chainId: cfg.chainId, chainName: cfg.chainName, token: cfg.token, treasury: cfg.treasury,
   decimals: cfg.decimals, symbol: cfg.symbol, explorer: cfg.explorer, testToken: cfg.testToken,
+  walletConnectProjectId: (e.WALLETCONNECT_PROJECT_ID || "").trim(),
   });
 });
 

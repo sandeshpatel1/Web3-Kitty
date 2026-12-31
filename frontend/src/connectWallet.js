@@ -1,3 +1,5 @@
+import { getChainParams } from "./walletConnect.js";
+
 // Ask extensions directly in case another wallet owns window.ethereum.
 export function findWallet(browser) {
   let metamask;
@@ -40,7 +42,7 @@ async function request(provider, method, params = []) {
   }
 }
 
-export async function connectWallet(provider, { chainId, chainName }) {
+export async function connectWallet(provider, { chainId, chainName, explorer }) {
   if (typeof provider?.request !== "function") throw new Error("No wallet detected. Enable MetaMask or another EVM wallet, allow site access and reload this page.");
 
   let accounts = await request(provider, "eth_accounts");
@@ -48,12 +50,26 @@ export async function connectWallet(provider, { chainId, chainName }) {
   if (!accounts?.[0]) throw new Error("Unlock your wallet and select an account.");
 
   if (Number(await request(provider, "eth_chainId")) !== chainId) {
+    const targetHex = "0x" + chainId.toString(16);
     const guidance = `Switch your wallet to ${chainName} (chain ${chainId}) and connect again.`;
     try {
-      await request(provider, "wallet_switchEthereumChain", [{ chainId: "0x" + chainId.toString(16) }]);
+      await request(provider, "wallet_switchEthereumChain", [{ chainId: targetHex }]);
     } catch (error) {
-      if ([4902, 4200, -32601].includes(error.cause?.code)) throw new Error(`${error.message} ${guidance}`, { cause: error });
-      throw error;
+      const code = error.cause?.code;
+      if (code === 4902) {
+        const params = getChainParams(chainId, { chainName, explorer });
+        if (!params) throw new Error(`${error.message} ${guidance}`, { cause: error });
+        try {
+          await request(provider, "wallet_addEthereumChain", [params]);
+          await request(provider, "wallet_switchEthereumChain", [{ chainId: targetHex }]);
+        } catch (addError) {
+          throw new Error(`${addError.message} ${guidance}`, { cause: addError });
+        }
+      } else if ([4200, -32601].includes(code)) {
+        throw new Error(`${error.message} ${guidance}`, { cause: error });
+      } else {
+        throw error;
+      }
     }
     if (Number(await request(provider, "eth_chainId")) !== chainId) throw new Error(guidance);
   }

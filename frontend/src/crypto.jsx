@@ -19,7 +19,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 
 export function CryptoWallet() {
-  const {wallet,picker}=useWallets();
+  const [cfg, setCfg] = useState(null), [wallets, setWallets] = useState([]), [txs, setTxs] = useState([]);
+  const [account, setAccount] = useState(""), [bal, setBal] = useState(null), [amount, setAmount] = useState("10");
+  const [review, setReview] = useState(null), [hash, setHash] = useState("");
+  const [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
+  const {wallet,canConnect,ensureWallet,picker}=useWallets(cfg);
   useEffect(() => {
     const reset = () => { setReview(null); setAccount(""); setBal(null); };
     reset();
@@ -35,10 +39,6 @@ export function CryptoWallet() {
     if ((await provider.getNetwork()).chainId !== BigInt(cfg.chainId)) throw Error("Reconnect on " + cfg.chainName);
     return provider.getSigner(account);
   }
-  const [cfg, setCfg] = useState(null), [wallets, setWallets] = useState([]), [txs, setTxs] = useState([]);
-  const [account, setAccount] = useState(""), [bal, setBal] = useState(null), [amount, setAmount] = useState("10");
-  const [review, setReview] = useState(null), [hash, setHash] = useState("");
-  const [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
 
   const loadAll = useCallback(() => Promise.all([api("/crypto/wallets").then(setWallets), api("/crypto/tx").then(setTxs)]).catch(x => setErr(x.message)), []);
   useEffect(() => { api("/crypto/config").then(setCfg).catch(x => setErr(x.message)); loadAll(); }, [loadAll]);
@@ -51,9 +51,9 @@ export function CryptoWallet() {
     return () => clearInterval(id);
   }, [txs, loadAll]);
 
-  const readBal = useCallback(async a => {
-    if (!cfg || !a || !wallet) return;
-    try { setBal(await new Contract(cfg.token, ABI, new BrowserProvider(wallet)).balanceOf(a)); } catch { /* wrong network or no token yet */ }
+  const readBal = useCallback(async (a, activeProvider = wallet) => {
+    if (!cfg || !a || !activeProvider) return;
+    try { setBal(await new Contract(cfg.token, ABI, new BrowserProvider(activeProvider)).balanceOf(a)); } catch { /* wrong network or no token yet */ }
   }, [cfg, wallet]);
 
   const run = (label, fn) => async () => { setBusy(label); setErr(""); setMsg(""); try { await fn(); } catch (x) { setErr(why(x)); } setBusy(""); };
@@ -61,8 +61,9 @@ export function CryptoWallet() {
   const linked = !self && wallets.some(w => w.address === account);
 
   const connect = run("connect", async () => {
-    const address = await connectWallet(wallet, cfg);
-    setAccount(address); readBal(address);
+    const activeProvider = await ensureWallet(cfg);
+    const address = await connectWallet(activeProvider, cfg);
+    setAccount(address); readBal(address, activeProvider);
   });
 
   const link = run("link", async () => {
@@ -140,7 +141,7 @@ export function CryptoWallet() {
       <Tilt className="glass card">
         <h3>1. Connect and link your wallet</h3>
         {picker(!!busy)}
-        {!account ? <Btn disabled={!cfg.enabled || !wallet || !!busy} onClick={connect}><WalletIcon size={17} /> {busy === "connect" ? "Opening wallet…" : "Connect wallet"}</Btn> : <>
+        {!account ? <Btn disabled={!cfg.enabled || !canConnect || !!busy} onClick={connect}><WalletIcon size={17} /> {busy === "connect" ? "Opening wallet…" : "Connect wallet"}</Btn> : <>
           <div className="row-line"><b>Connected</b><span>{short(account)}</span></div>
           <div className="row-line"><b>{cfg.symbol} balance</b><span>{bal == null ? "-" : fmt(bal, cfg.decimals)}</span></div>
           <div className="row-line"><b>Linked to your account</b><span>{linked ? "Yes" : "Not yet"}</span></div>
@@ -151,7 +152,7 @@ export function CryptoWallet() {
       </Tilt>
       <Tilt className="glass card">
         <h3>2. Send a payment</h3>
-        {cfg.testToken && <><p className="mute sm">Test network. You need a little {cfg.chainName} ETH for gas. Test tokens are free.</p>
+        {cfg.testToken && <><p className="mute sm">Test network. You need a little {cfg.chainName} {[137,80002].includes(cfg.chainId) ? "POL" : "ETH"} for gas. Test tokens are free.</p>
           <Btn ghost disabled={!account || busy === "faucet"} onClick={faucet}><Droplets size={17} /> {busy === "faucet" ? "Minting…" : `Get 1,000 test ${cfg.symbol}`}</Btn></>}
         <div style={{ height: ".9rem" }} />
         <Field label={`Amount (${cfg.symbol})`} type="number" min="0" step="any" value={amount} onChange={e => { setReview(null); setAmount(e.target.value); }} hint={`Recipient: Circle treasury ${short(cfg.treasury)}`} />

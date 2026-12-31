@@ -46,8 +46,9 @@ Use two dedicated test addresses. A is the payer and B is the treasury. Set TREA
     MIN_CONFIRMATIONS=3
     TEST_TOKEN=0
     BINANCE_PAY_ENABLED=0
+    WALLETCONNECT_PROJECT_ID=
 
-TEST_TOKEN controls the mock mint button. Circle test USDC uses an external faucet. Three confirmations is a local test setting. Obtain test POL and test USDC for A. See https://docs.polygon.technology/pos/reference/rpc-endpoints and https://faucet.circle.com/ and verify contract addresses at https://developers.circle.com/sdks/modular/web-sdk.
+`TEST_TOKEN` controls the mock mint button. Circle test USDC uses an external faucet. Three confirmations is a local test setting. Set `WALLETCONNECT_PROJECT_ID` to a free project ID from https://cloud.reown.com/ to enable QR pairing for 300+ mobile wallets alongside browser extensions (EIP-6963). Obtain test POL and test USDC for A. See https://docs.polygon.technology/pos/reference/rpc-endpoints and https://faucet.circle.com/ and https://faucet.polygon.technology/ and verify contract addresses at https://developers.circle.com/sdks/modular/web-sdk.
 
 1. Sign in with a test member. If KYC is required, use an approved test account.
 2. Open Money > Crypto payments. Confirm Amoy, connect A, link by signing the message, and review 0.10 test USDC. Check B, the token and network. Cancel first and confirm that no transfer occurred.

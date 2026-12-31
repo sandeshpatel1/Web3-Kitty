@@ -1,29 +1,70 @@
 import {useEffect,useState} from "react";
 import {QRCodeSVG} from "qrcode.react";
 import {listenWallets} from "./walletDiscovery";
+import {connectWalletConnect,disconnectWalletConnect,getWalletConnectProjectId} from "./walletConnect";
 
-export function useWallets(){
+const WC_KEY = "walletconnect";
+
+export function useWallets(cfg){
   const [choices,setChoices]=useState([]);
-  const [selected,setSelected]=useState(null);
-  const [preferred]=useState(()=>sessionStorage.getItem("kitty.wallet"));
+  const [selectedKey,setSelectedKey]=useState(()=>sessionStorage.getItem("kitty.wallet") || "");
+  const [wcProvider,setWcProvider]=useState(null);
   useEffect(()=>listenWallets(window,setChoices),[]);
-  const active=choices.find(c=>c.provider===selected) ?? choices.find(c=>c.key===preferred) ?? choices[0];
+
+  const projectId = getWalletConnectProjectId(cfg, import.meta.env);
+  const wcConfigured = !!projectId;
+  const allChoices = wcConfigured
+    ? [...choices, { key: WC_KEY, label: "WalletConnect · QR / Mobile (300+ wallets)", provider: wcProvider, isWalletConnect: true }]
+    : choices;
+
+  const active = allChoices.find(c=>c.key===selectedKey) ?? allChoices[0];
+  const isWalletConnect = !!active?.isWalletConnect;
+
+  async function ensureWallet(targetCfg){
+    if(!isWalletConnect) return active?.provider;
+    const info = targetCfg || cfg;
+    const provider = await connectWalletConnect({
+      projectId: getWalletConnectProjectId(info, import.meta.env) || projectId,
+      chainId: info?.chainId,
+      chainName: info?.chainName,
+      explorer: info?.explorer,
+    });
+    const onDisconnect = () => setWcProvider(null);
+    provider?.once?.("disconnect", onDisconnect);
+    setWcProvider(provider);
+    return provider;
+  }
+
+  async function disconnectWallet(){
+    if(isWalletConnect || wcProvider){
+      await disconnectWalletConnect();
+      setWcProvider(null);
+    }
+  }
+
   function picker(disabled){
     return <>
-      {choices.length>0 && <label className="field"><span>Detected wallet apps</span>
-        <select disabled={disabled} value={choices.indexOf(active)} onChange={e=>{
-          const item=choices[Number(e.target.value)];
-          setSelected(item.provider); sessionStorage.setItem("kitty.wallet",item.key);
-        }}>{choices.map((c,i)=><option key={i} value={i}>{c.label}</option>)}</select>
+      {allChoices.length>0 && <label className="field"><span>Wallet connection method</span>
+        <select disabled={disabled} value={active?.key || ""} onChange={e=>{
+          const key = e.target.value;
+          setSelectedKey(key);
+          sessionStorage.setItem("kitty.wallet", key);
+        }}>{allChoices.map(c=><option key={c.key} value={c.key}>{c.label}</option>)}</select>
       </label>}
-      <details style={{marginBlock:12}} open={!choices.length}>
+      {isWalletConnect && wcProvider && (
+        <p className="mute sm">Mobile wallet connected via WalletConnect. <button type="button" className="btn ghost" style={{width:"auto",display:"inline-block",padding:"2px 10px",marginLeft:6}} disabled={disabled} onClick={disconnectWallet}>Disconnect</button></p>
+      )}
+      <details style={{marginBlock:12}} open={!allChoices.length}>
         <summary>Use another wallet</summary>
-        <p>Enable the extension for this site, then reload. Only detected wallets appear above.</p>
+        {wcConfigured
+          ? <p>Pick <b>WalletConnect · QR / Mobile</b> above to scan a QR code from MetaMask Mobile, Trust Wallet, Rainbow, Coinbase Wallet, Bitget, OKX, or 300+ other wallets—or enable a browser extension and reload.</p>
+          : <p>Enable a browser extension for this site and reload. To enable QR pairing for 300+ mobile wallets, set <code>WALLETCONNECT_PROJECT_ID</code> in <code>backend/.env</code> (free at <a href="https://cloud.reown.com/" target="_blank" rel="noreferrer">cloud.reown.com</a>).</p>}
         <p><a href="https://web3.bitget.com/" target="_blank" rel="noreferrer">Bitget Wallet</a> · <a href="https://trustwallet.com/" target="_blank" rel="noreferrer">Trust Wallet</a> · <a href="https://rabby.io/" target="_blank" rel="noreferrer">Rabby</a> · <a href="https://metamask.io/" target="_blank" rel="noreferrer">MetaMask</a></p>
       </details>
     </>;
   }
-  return {wallet:active?.provider,picker};
+  const canConnect = isWalletConnect ? wcConfigured : !!active?.provider;
+  return {wallet:active?.provider,canConnect,isWalletConnect,wcConfigured,ensureWallet,disconnectWallet,picker};
 }
 
 export function Destination({address,network,asset,token,amount,sender,uri,memo}){
