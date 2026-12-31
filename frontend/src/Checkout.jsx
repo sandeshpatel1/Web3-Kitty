@@ -21,10 +21,11 @@ export function Checkout({cycle,close,paid,initialIntent=null}) {
     const t=setInterval(check,30000);
     return ()=>{live=false;clearInterval(t)};
   },[id,intent?.status,intent?.relayTon]);
-  const {wallet,picker}=useWallets();
+  const [cryptoCfg,setCryptoCfg]=useState(null);
+  const {canConnect,ensureWallet,picker}=useWallets(cryptoCfg);
   const [showQR,setShowQR]=useState(false);
   const [linked,setLinked]=useState([]), [source,setSource]=useState("");
-  useEffect(()=>{api("/crypto/wallets").then(setLinked).catch(e=>setError(e.message))},[]);
+  useEffect(()=>{api("/crypto/config").then(setCryptoCfg).catch(()=>{});api("/crypto/wallets").then(setLinked).catch(e=>setError(e.message))},[]);
   useEffect(()=>{
     let live=true;
     if(initialIntent)return;
@@ -53,8 +54,9 @@ export function Checkout({cycle,close,paid,initialIntent=null}) {
   };
   async function create(method,sender){
     if((method==="wallet" || method==="relay") && !sender){
-      const cfg=await api("/crypto/config");
-      sender=await connectWallet(wallet,cfg);
+      const cfg=cryptoCfg || await api("/crypto/config");
+      const provider=await ensureWallet(cfg);
+      sender=await connectWallet(provider,cfg);
     }
     setIntent(await api(path,{cycleId:cycle.cycle_id,method,sender}));
   }
@@ -64,8 +66,13 @@ export function Checkout({cycle,close,paid,initialIntent=null}) {
   async function pay(manual=false){
     let signer;
     if(intent.method==="wallet" && !manual){
-      const provider=wallet;
-      const sender=await connectWallet(provider,{chainId:intent.chainId,chainName:"chain "+intent.chainId});
+      const targetCfg={
+        ...(cryptoCfg || {}),
+        chainId:intent.chainId,
+        chainName:intent.network || cryptoCfg?.chainName || "chain "+intent.chainId,
+      };
+      const provider=await ensureWallet(targetCfg);
+      const sender=await connectWallet(provider,targetCfg);
       if(sender!==intent.sender) throw Error("Select the linked wallet shown in the quote.");
       signer=await new BrowserProvider(provider).getSigner(sender);
       if((await signer.provider.getNetwork()).chainId!==BigInt(intent.chainId)) throw Error("Check wallet network");
@@ -94,10 +101,10 @@ export function Checkout({cycle,close,paid,initialIntent=null}) {
         {options.relay && <div style={{marginBlock:16}}>
           <h3>Sepolia mUSDC → test TON</h3>
           <p>Your linked wallet sends mUSDC on Sepolia. A separately funded test wallet pays the TON treasury. Simulated rate, up to 1 test TON.</p>
-          <Btn disabled={busy || !wallet} onClick={run(()=>create("relay"))}>Quote cross-chain payment</Btn>
+          <Btn disabled={busy || !canConnect} onClick={run(()=>create("relay"))}>Quote cross-chain payment</Btn>
           {linked.length>0 && <Btn ghost disabled={busy || !source} onClick={run(()=>create("relay",source))}>Use sending address selected below</Btn>}
         </div>}
-        <Btn disabled={busy || !wallet} onClick={run(()=>create("wallet"))}>Get connected wallet quote</Btn>
+        <Btn disabled={busy || !canConnect} onClick={run(()=>create("wallet"))}>Get connected wallet quote</Btn>
         {linked.length>0 && <><label className="field"><span>Or pay by address from a linked wallet</span>
           <select disabled={busy} value={source} onChange={e=>setSource(e.target.value)}>
             <option value="">Choose the sending address</option>
@@ -127,7 +134,7 @@ export function Checkout({cycle,close,paid,initialIntent=null}) {
           {!initialIntent && <Btn ghost disabled={busy || !remaining || !intent.available} onClick={run(()=>pay(true))}>Show address &amp; QR</Btn>}
         </>}
         {intent.relayTon && blocker && <p role="status" className="err">{blocker}</p>}
-        <Btn disabled={busy || !remaining || !intent.available || !!(intent.relayTon && blocker) || (intent.token && !wallet)} onClick={run(()=>pay())}>{intent.token?"Confirm in wallet":intent.method==="ton"?"Show TON transfer":"Continue to Binance"}</Btn>
+        <Btn disabled={busy || !remaining || !intent.available || !!(intent.relayTon && blocker) || (intent.token && !canConnect)} onClick={run(()=>pay())}>{intent.token?"Confirm in wallet":intent.method==="ton"?"Show TON transfer":"Continue to Binance"}</Btn>
       </>}
       {intent.status==="starting" && intent.token && <>
         {!showQR && remaining>0 && !busy && !hash && intent.available && <Btn ghost onClick={()=>setShowQR(true)}>Show address if you have not sent yet</Btn>}

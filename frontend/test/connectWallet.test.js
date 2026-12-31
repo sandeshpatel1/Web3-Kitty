@@ -73,3 +73,22 @@ test("shows the failing method and nested extension error", async () => {
   } };
   await assert.rejects(connectWallet(provider, config), /eth_accounts failed.*MetaMask extension not found/);
 });
+
+test("adds Polygon Amoy on error 4902 and retries switching", async () => {
+  let chain = "0x1";
+  let added = null;
+  const calls = [];
+  const amoy = { chainId: 80002, chainName: "Polygon Amoy" };
+  const address = await connectWallet({ request({ method, params }) {
+    calls.push(method);
+    if (method === "eth_accounts") return [account];
+    if (method === "eth_chainId") return chain;
+    if (method === "wallet_switchEthereumChain" && !added) throw { code: 4902, message: "Unrecognized chain ID" };
+    if (method === "wallet_addEthereumChain") { added = params[0]; return null; }
+    if (method === "wallet_switchEthereumChain") { chain = params[0].chainId; return null; }
+  } }, amoy);
+  assert.equal(address, account.toLowerCase());
+  assert.equal(added.chainId, "0x13882");
+  assert.equal(added.nativeCurrency.symbol, "POL");
+  assert.deepEqual(calls, ["eth_accounts", "eth_chainId", "wallet_switchEthereumChain", "wallet_addEthereumChain", "wallet_switchEthereumChain", "eth_chainId"]);
+});
