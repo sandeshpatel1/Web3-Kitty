@@ -15,6 +15,7 @@ import admin from "./admin.js";
 import binance, { startOrderChecks } from "./binance.js";
 import cryptoRoutes from "./crypto.js";
 import superRoutes from "./super.js";
+import openPayments, { startOpenRequestWatcher } from "./openPayments.js";
 import { seedGateways, subscribeConfigEvents, loadRegistryState } from "./gateways.js";
 
 const app = express();
@@ -46,6 +47,7 @@ app.use("/api/kitties", kitties);
 app.use("/api/profile", profile);
 app.use("/api/admin", admin);
 app.use("/api/binance", binance);
+app.use("/api/crypto/requests", openPayments);
 app.use("/api/crypto", cryptoRoutes);
 app.use("/api/super", superRoutes);
 app.use("/api/payment-intents", intents);
@@ -55,3 +57,4 @@ await seedGateways().catch(err => console.warn("Gateway seed skipped:", err.mess
 app.listen(process.env.PORT, () => console.log(`API on :${process.env.PORT}`));
 startOrderChecks();
 startMatching();
+startOpenRequestWatcher();

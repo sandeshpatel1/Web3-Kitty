@@ -3,6 +3,7 @@ import { useWallets } from "./WalletPicker";
 import { connectWallet } from "./connectWallet.js";
 import { BinancePay } from "./BinancePay";
 import { Deposits } from "./Deposits";
+import { QuickPay } from "./QuickPay";
 import { CryptoIcon } from "./CryptoIcons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import gsap from "gsap";
@@ -11,7 +12,7 @@ import { formatUnits, BrowserProvider, Contract, parseUnits } from "ethers";
 import {
   Link2, Send, Droplets, ExternalLink, Wallet as WalletIcon,
   Copy, Check, ShieldCheck, AlertTriangle, QrCode, Search,
-  Clock, CheckCircle2, XCircle, Building2, ArrowUpRight, Sparkles,
+  Clock, CheckCircle2, XCircle, Building2, ArrowUpRight, Sparkles, Zap,
 } from "lucide-react";
 import { api } from "./api";
 import { Btn, Note } from "./ui.jsx";
@@ -197,7 +198,7 @@ export function CryptoWallet() {
   const [amount, setAmount] = useState("10");
   const [review, setReview] = useState(null), [hash, setHash] = useState(""), [receipt, setReceipt] = useState(null);
   const [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
-  const [tab, setTab] = useState("wallet");
+  const [tab, setTab] = useState("quick");
   const [centerMode, setCenterMode] = useState("send"); // "send" | "networks" | "recent"
   const [range, setRange] = useState("6M");
 
@@ -347,6 +348,7 @@ export function CryptoWallet() {
 
   const tabs = useMemo(() => {
     const items = [
+      { id: "quick", label: "Quick Pay", icon: Zap },
       { id: "wallet", label: "Wallet", icon: WalletIcon },
       { id: "qr", label: "QR & Address", icon: QrCode },
     ];
@@ -543,6 +545,7 @@ export function CryptoWallet() {
 
       {/* Main content switched by top pill tabs */}
       <div ref={panelRef}>
+        {tab === "quick" && cfg.enabled && <QuickPay cfg={cfg} onSettled={loadAll} />}
         {tab === "wallet" && cfg.enabled && (
           <div className="hx-bento">
             {/* LEFT COLUMN: Total Confirmed + Dreamy Mauve CTA */}
