@@ -1,0 +1,13 @@
+{
+  "install": "npm --prefix backend ci --no-audit --no-fund && npm --prefix frontend ci --no-audit --no-fund && npm --prefix contracts ci --no-audit --no-fund && if [ ! -f backend/.env ]; then cp backend/.env.example backend/.env && node -e 'const fs=require(\"fs\"),c=require(\"crypto\"); let e=fs.readFileSync(\"backend/.env\",\"utf8\").replace(/^JWT_SECRET=.*$/m,\"JWT_SECRET=\"+c.randomBytes(32).toString(\"hex\")).replace(/^DATA_KEY=.*$/m,\"DATA_KEY=\"+c.randomBytes(32).toString(\"hex\")); if(fs.existsSync(\"docker-compose.yml\")){const m=fs.readFileSync(\"docker-compose.yml\",\"utf8\").match(/MSSQL_SA_PASSWORD:\\s*\"([^\"]+)\"/); if(m) e=e.replace(/^DB_USER=.*$/m,\"DB_USER=sa\").replace(/^DB_PASSWORD=.*$/m,\"DB_PASSWORD=\"+m[1]);} fs.writeFileSync(\"backend/.env\",e);'; fi && if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then docker compose up -d && ok=0 && for i in $(seq 1 30); do if npm --prefix backend run migrate; then ok=1; break; fi; sleep 2; done && [ \"$ok\" -eq 1 ]; fi",
+  "terminals": [
+    {
+      "name": "backend",
+      "command": "npm --prefix backend run dev"
+    },
+    {
+      "name": "frontend",
+      "command": "npm --prefix frontend run dev"
+    }
+  ]
+}
