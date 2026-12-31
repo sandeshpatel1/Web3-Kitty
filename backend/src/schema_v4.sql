@@ -14,3 +14,18 @@ IF OBJECT_ID('crypto_transactions','U') IS NULL CREATE TABLE crypto_transactions
  status VARCHAR(10) NOT NULL DEFAULT 'pending' CHECK(status IN('pending','confirmed','failed','rejected')), reason NVARCHAR(200) NULL,
  block_number BIGINT NULL, created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), confirmed_at DATETIME2 NULL);
 IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name='idx_crypto_user') CREATE INDEX idx_crypto_user ON crypto_transactions(user_id);
+
+IF OBJECT_ID('deposit_claims','U') IS NULL CREATE TABLE deposit_claims(
+ id INT IDENTITY PRIMARY KEY, user_id UNIQUEIDENTIFIER NOT NULL REFERENCES users(id),
+ tx_hash CHAR(66) NOT NULL, chain_id INT NOT NULL, token CHAR(42) NOT NULL,
+ treasury CHAR(42) NOT NULL, units BIGINT NOT NULL, sender CHAR(42) NOT NULL,
+ created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+ status VARCHAR(10) NOT NULL DEFAULT 'review' CHECK(status IN('review','confirmed','rejected')),
+ reviewer UNIQUEIDENTIFIER NULL REFERENCES users(id), reviewed_at DATETIME2 NULL,
+ UNIQUE(user_id,tx_hash));
+
+IF OBJECT_ID('binance_orders','U') IS NULL CREATE TABLE binance_orders(
+ ref CHAR(32) PRIMARY KEY, user_id UNIQUEIDENTIFIER NOT NULL REFERENCES users(id),
+ amount DECIMAL(14,2) NOT NULL CHECK(amount>0), checkout VARCHAR(2048) NOT NULL,
+ status VARCHAR(16) NOT NULL DEFAULT 'PENDING', created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+ checked_at DATETIME2 NULL, paid_at DATETIME2 NULL);

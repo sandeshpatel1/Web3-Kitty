@@ -1,21 +1,43 @@
+import {LinkedWallet} from "./LinkedWallet";
+import {useWallets,Destination} from "./WalletPicker";
+import { connectWallet } from "./connectWallet.js";
+import { BinancePay } from "./BinancePay";
+import { Deposits } from "./Deposits";
 import { useCallback, useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { BrowserProvider, Contract, parseUnits } from "ethers";
+import { formatUnits, BrowserProvider, Contract, parseUnits } from "ethers";
 import { Link2, Send, Droplets, ExternalLink, Wallet as WalletIcon } from "lucide-react";
 import { api } from "./api";
 import { spring, Field, Btn, Tilt, Note } from "./ui.jsx";
 
 const ABI = ["function mint(address,uint256)", "function transfer(address,uint256) returns (bool)", "function balanceOf(address) view returns (uint256)"];
 const short = a => (a ? a.slice(0, 6) + "…" + a.slice(-4) : "-");
-const fmt = (u, d) => (Number(u) / 10 ** d).toLocaleString("en-IN", { maximumFractionDigits: 4 });
+const fmt = (u, d) => formatUnits(u,d);
 const why = x => (x?.code === "ACTION_REJECTED" ? "You rejected the request in your wallet" : x?.shortMessage || x?.message || "Something went wrong");
 const badge = s => ({ confirmed: "verified", failed: "rejected", rejected: "rejected" }[s] || "pending");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const signer = () => new BrowserProvider(window.ethereum).getSigner();
+
 
 export function CryptoWallet() {
+  const {wallet,picker}=useWallets();
+  useEffect(() => {
+    const reset = () => { setReview(null); setAccount(""); setBal(null); };
+    reset();
+    wallet?.on?.("accountsChanged", reset);
+    wallet?.on?.("chainChanged", reset);
+    return () => {
+      wallet?.removeListener?.("accountsChanged", reset);
+      wallet?.removeListener?.("chainChanged", reset);
+    };
+  }, [wallet]);
+  async function signer() {
+    const provider = new BrowserProvider(wallet);
+    if ((await provider.getNetwork()).chainId !== BigInt(cfg.chainId)) throw Error("Reconnect on " + cfg.chainName);
+    return provider.getSigner(account);
+  }
   const [cfg, setCfg] = useState(null), [wallets, setWallets] = useState([]), [txs, setTxs] = useState([]);
   const [account, setAccount] = useState(""), [bal, setBal] = useState(null), [amount, setAmount] = useState("10");
+  const [review, setReview] = useState(null), [hash, setHash] = useState("");
   const [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
 
   const loadAll = useCallback(() => Promise.all([api("/crypto/wallets").then(setWallets), api("/crypto/tx").then(setTxs)]).catch(x => setErr(x.message)), []);
@@ -30,19 +52,17 @@ export function CryptoWallet() {
   }, [txs, loadAll]);
 
   const readBal = useCallback(async a => {
-    if (!cfg || !a || !window.ethereum) return;
-    try { setBal(await new Contract(cfg.token, ABI, new BrowserProvider(window.ethereum)).balanceOf(a)); } catch { /* wrong network or no token yet */ }
-  }, [cfg]);
+    if (!cfg || !a || !wallet) return;
+    try { setBal(await new Contract(cfg.token, ABI, new BrowserProvider(wallet)).balanceOf(a)); } catch { /* wrong network or no token yet */ }
+  }, [cfg, wallet]);
 
   const run = (label, fn) => async () => { setBusy(label); setErr(""); setMsg(""); try { await fn(); } catch (x) { setErr(why(x)); } setBusy(""); };
-  const linked = wallets.some(w => w.address === account);
+  const self = !!account && account===cfg?.treasury?.toLowerCase();
+  const linked = !self && wallets.some(w => w.address === account);
 
   const connect = run("connect", async () => {
-    if (!window.ethereum) throw new Error("No wallet found. Install MetaMask (or another EVM wallet) and reload this page.");
-    const [a] = await new BrowserProvider(window.ethereum).send("eth_requestAccounts", []);
-    try { await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x" + cfg.chainId.toString(16) }] }); }
-    catch { throw new Error(`Switch your wallet to ${cfg.chainName} (chain ${cfg.chainId}) and connect again`); }
-    setAccount(a.toLowerCase()); readBal(a);
+    const address = await connectWallet(wallet, cfg);
+    setAccount(address); readBal(address);
   });
 
   const link = run("link", async () => {
@@ -67,10 +87,29 @@ export function CryptoWallet() {
       catch (x) { if (!/not found/i.test(x.message) || i === 5) throw x; await sleep(3000); }
     }
   }
+  const recover = run("recover", async () => {
+    const result = await submit(hash.trim());
+    setMsg(result.status + (result.reason ? " — " + result.reason : ""));
+    await loadAll();
+  });
+  const preview = run("review", async () => {
+    const units = parseUnits(String(amount), cfg.decimals);
+    if (units <= 0n || units > 9000000000000000000n) throw Error("Enter a positive amount within the payment limit.");
+    if (bal != null && units > bal) throw Error("Insufficient token balance.");
+    setReview({account, amount});
+  });
   const send = run("send", async () => {
+    if (self || !review || !linked || review.account !== account || review.amount !== amount) throw Error("Review the payment again.");
+    setReview(null);
+    const current = await api("/crypto/config");
+    if (!current.enabled || current.needsKyc || ["chainId","treasury","token","decimals"].some(k => current[k] !== cfg[k]))
+      throw Error("Payment settings changed. Reload before continuing.");
     if (!(Number(amount) > 0)) throw new Error("Enter an amount");
     const token = new Contract(cfg.token, ABI, await signer());
-    const tx = await token.transfer(cfg.treasury, parseUnits(String(amount), cfg.decimals));
+    const units = parseUnits(String(amount), cfg.decimals);
+    if (units > 9000000000000000000n) throw Error("Amount exceeds payment limit");
+    const tx = await token.transfer(cfg.treasury, units);
+    setHash(tx.hash); setAmount("");
     setMsg("Sent. Waiting for the network…"); await tx.wait(1);
     const r = await submit(tx.hash);
     setMsg(r.status === "confirmed" ? "Payment confirmed" : `Payment received by the network. ${r.reason || "Confirming…"}`);
@@ -78,18 +117,34 @@ export function CryptoWallet() {
   });
 
   if (!cfg) return <><div className="pagehead"><h1>Crypto Wallet</h1></div><Note err={err} /></>;
+  if (cfg.needsKyc) return <div className="pagehead"><h1>Crypto Wallet</h1><p>Complete KYC before sending any funds.</p></div>;
   return (<>
-    <div className="pagehead"><h1>Crypto Wallet</h1><p>Pay in {cfg.symbol} from your own wallet on {cfg.chainName}. Circle never holds your keys.</p></div>
-    {!cfg.enabled && <p className="err">Crypto payments are not configured yet. Ask an admin to set the chain in backend/.env.</p>}
+    <div className="pagehead"><h1>Crypto payments</h1><p>{cfg.chainName} · {cfg.symbol} · {cfg.minConf} confirmations</p>
+      <p>{cfg.chainId === 137 ? "Polygon mainnet · Real funds" : [80002,11155111].includes(cfg.chainId) ? "Test network · Test tokens only" : "Check the network before sending"}</p>
+    </div>
+    {cfg.enabled && <LinkedWallet cfg={cfg} account={account} wallets={wallets} refreshHistory={loadAll} revision={String(bal)+":"+txs.length}/>}
+    <details open={!wallets.length}>
+      <summary>Manage wallets and standalone transfers</summary>
+      <p>Standalone transfers do not pay your kitty or send TON.</p>
+    <BinancePay />
+    {cfg.enabled && <details className="glass card" style={{marginBottom:18}}>
+      <summary>Pay by address or QR · Bitget Wallet and other EVM wallets</summary>
+      <p>For a standalone transfer, use a linked wallet that supports {cfg.chainName}. To pay a cycle, use Contributions instead.</p>
+      {!self && <Destination address={cfg.treasury} network={cfg.chainName} token={cfg.token} asset={cfg.symbol} sender={account || undefined}/> }
+      <p>After sending, open “Already sent” below and enter the transaction hash.</p>
+    </details>}
+    {self && <p className="err">This is the treasury wallet. Switch to a different sender.</p>}
+    {!cfg.enabled && <p className="err">On-chain transfers are disabled until the treasury is configured.</p>}
     <Note err={err} msg={msg} />
-    <div className="two">
+    {cfg.enabled && <div className="two">
       <Tilt className="glass card">
         <h3>1. Connect and link your wallet</h3>
-        {!account ? <Btn disabled={!cfg.enabled || busy === "connect"} onClick={connect}><WalletIcon size={17} /> {busy === "connect" ? "Opening wallet…" : "Connect wallet"}</Btn> : <>
+        {picker(!!busy)}
+        {!account ? <Btn disabled={!cfg.enabled || !wallet || !!busy} onClick={connect}><WalletIcon size={17} /> {busy === "connect" ? "Opening wallet…" : "Connect wallet"}</Btn> : <>
           <div className="row-line"><b>Connected</b><span>{short(account)}</span></div>
           <div className="row-line"><b>{cfg.symbol} balance</b><span>{bal == null ? "-" : fmt(bal, cfg.decimals)}</span></div>
           <div className="row-line"><b>Linked to your account</b><span>{linked ? "Yes" : "Not yet"}</span></div>
-          {!linked && <><p className="mute sm">Sign a free message to prove this wallet is yours. No gas, no access to your funds.</p>
+          {!linked && !self && <><p className="mute sm">Sign a free message to prove this wallet is yours. No gas, no access to your funds.</p>
             <Btn disabled={busy === "link"} onClick={link}><Link2 size={17} /> {busy === "link" ? "Waiting for signature…" : "Link wallet"}</Btn></>}
         </>}
         {wallets.length > 0 && <p className="mute sm">Linked wallets: {wallets.map(w => short(w.address)).join(", ")}</p>}
@@ -99,13 +154,28 @@ export function CryptoWallet() {
         {cfg.testToken && <><p className="mute sm">Test network. You need a little {cfg.chainName} ETH for gas. Test tokens are free.</p>
           <Btn ghost disabled={!account || busy === "faucet"} onClick={faucet}><Droplets size={17} /> {busy === "faucet" ? "Minting…" : `Get 1,000 test ${cfg.symbol}`}</Btn></>}
         <div style={{ height: ".9rem" }} />
-        <Field label={`Amount (${cfg.symbol})`} type="number" min="0" step="any" value={amount} onChange={e => setAmount(e.target.value)} hint={`Goes to the Circle treasury ${short(cfg.treasury)}`} />
-        <Btn disabled={!linked || busy === "send"} onClick={send}><Send size={17} /> {busy === "send" ? "Confirm in your wallet…" : "Send payment"}</Btn>
-        {account && !linked && <p className="mute sm">Link your wallet first. Payments from unlinked wallets are rejected.</p>}
+        <Field label={`Amount (${cfg.symbol})`} type="number" min="0" step="any" value={amount} onChange={e => { setReview(null); setAmount(e.target.value); }} hint={`Recipient: Circle treasury ${short(cfg.treasury)}`} />
+        {review && review.account === account && linked ? <div style={{overflowWrap:"anywhere"}} aria-live="polite">
+          <h3>Review {amount} {cfg.symbol} on {cfg.chainName}</h3>
+          <p>From {account}</p><p>To {cfg.treasury}</p><p>Token {cfg.token}</p>
+          <p>Check the network fee in your wallet. Confirmed transfers cannot be undone.</p>
+          <Btn ghost disabled={!!busy} onClick={() => setReview(null)}>Cancel</Btn>
+          <Btn disabled={!!busy} onClick={send}><Send size={17} />Confirm in wallet</Btn>
+        </div> : <Btn disabled={!linked || !!busy} onClick={preview}>{busy === "send" ? "Processing…" : "Review payment"}</Btn>}
+        {account && !linked && !self && <p className="mute sm">Link your wallet first. Payments from unlinked wallets are rejected.</p>}
       </Tilt>
     </div>
+    }
+    {cfg.enabled && cfg.exchangeEnabled && <Deposits cfg={cfg} />}
+    </details>
     <div className="glass card scrollx" style={{ marginTop: "1.2rem" }}>
-      <h3>Your crypto transactions</h3>
+      <h3>Your {cfg.chainName} payments</h3>
+      {cfg.enabled && <details open={!!hash}>
+        <summary>Already sent from your linked wallet?</summary>
+        <p>Check the original transaction hash before sending again. This check does not move funds.</p>
+        <Field label="Transaction hash" value={hash} onChange={e => setHash(e.target.value)} />
+        <Btn ghost disabled={!!busy || !hash.trim()} onClick={recover}>Check transaction</Btn>
+      </details>}
       <table className="tbl"><thead><tr><th>When (UTC)</th><th>Transaction</th><th className="r">Amount</th><th>Status</th></tr></thead><tbody>
         {txs.map(t => (
           <motion.tr key={t.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={spring}>

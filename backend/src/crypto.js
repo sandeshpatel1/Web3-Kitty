@@ -1,3 +1,4 @@
+import { inspectDeposit } from "./deposit.js";
 import { Router } from "express";
 import crypto from "crypto";
 import { z } from "zod";
@@ -12,9 +13,10 @@ export const cfg = {
   explorer: (e.EXPLORER_URL || "https://sepolia.etherscan.io").replace(/\/$/, ""), minConf: Number(e.MIN_CONFIRMATIONS || 2),
   testToken: e.TEST_TOKEN !== "0", // true = token has a public mint() faucet (MockUSDC). Set TEST_TOKEN=0 on mainnet.
 };
-export const enabled = () => !!(cfg.rpc && ethers.isAddress(cfg.token) && ethers.isAddress(cfg.treasury));
-export const provider = cfg.rpc ? new ethers.JsonRpcProvider(cfg.rpc, cfg.chainId, { staticNetwork: true }) : null;
+export const enabled = () => !!(cfg.rpc && Number.isSafeInteger(cfg.minConf) && cfg.minConf > 0 && cfg.treasury !== ethers.ZeroAddress && cfg.token !== ethers.ZeroAddress && ethers.isAddress(cfg.token) && ethers.isAddress(cfg.treasury));
+export const provider = cfg.rpc ? new ethers.JsonRpcProvider(cfg.rpc, cfg.chainId) : null;
 
+const exchangeEnabled = () => enabled() && !cfg.testToken && ![80002,11155111].includes(cfg.chainId);
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 const fail = (res, code, msg) => res.status(code).json({ error: msg });
 const audit = (req, action) => query("INSERT INTO audit_log(user_id,action,ip) VALUES($1,$2,$3)", [req.user.sub, action, req.ip]).catch(() => {});
@@ -40,7 +42,8 @@ export async function verifyTx(hash, userId) {
   }
   if (!hit) return { status: "rejected", reason: "No payment to the platform treasury in this transaction", block };
   const from = hit.args.from.toLowerCase(), amount = hit.args.value;
-  if (amount > MAX_UNITS) return { status: "rejected", reason: "Amount too large", block, from };
+  if (same(from,cfg.treasury)) return {status:"rejected",reason:"Sender and treasury must differ",block,from};
+  if (amount <= 0n || amount > MAX_UNITS) return { status: "rejected", reason: "Unsupported amount", block, from };
   const { rows } = await query("SELECT 1 AS x FROM wallets WHERE user_id=$1 AND address=$2", [userId, from]);
   if (!rows.length) return { status: "rejected", reason: "The sending wallet is not linked to this account. Link it, then submit again.", block, from, to: cfg.treasury.toLowerCase(), amount };
   const conf = await receipt.confirmations();
@@ -56,15 +59,18 @@ async function persist(old, hash, uid, v) {
     amount: v.amount != null ? String(v.amount) : old?.amount_units ?? null, block: v.block ?? old?.block_number ?? null,
   };
   const done = v.status === "confirmed" ? "SYSUTCDATETIME()" : "NULL";
-  if (old) await query(`UPDATE crypto_transactions SET status=$1,reason=$2,from_address=$3,to_address=$4,amount_units=$5,block_number=$6,confirmed_at=${done} WHERE id=$7`,
+  if (old) await query(`UPDATE crypto_transactions SET status=$1,reason=$2,from_address=$3,to_address=$4,amount_units=$5,block_number=$6,confirmed_at=${done} WHERE id=$7 AND status<>'confirmed' AND (reason IS NULL OR reason NOT LIKE 'Admin:%')`,
     [f.status, f.reason, f.from, f.to, f.amount, f.block, old.id]);
   else await query(`INSERT INTO crypto_transactions(user_id,tx_hash,chain_id,from_address,to_address,token_address,amount_units,status,reason,block_number,confirmed_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,${done})`, [uid, hash, cfg.chainId, f.from, f.to, cfg.token.toLowerCase(), f.amount, f.status, f.reason, f.block]);
+  // A concurrent approval or admin rejection can prevent the update.
+  if (old) return (await query("SELECT status,reason FROM crypto_transactions WHERE id=$1", [old.id])).rows[0];
   return { status: f.status, reason: f.reason };
 }
 
 // Used by the super admin "Recheck" button.
 export async function refreshTx(t) {
+  if (t.status === "confirmed" || t.reason?.startsWith("Admin:")) return { status:t.status, reason:t.reason };
   const hash = String(t.tx_hash).trim(), v = await verifyTx(hash, t.user_id);
   if (v.status === "notfound") return { status: t.status, reason: "Not found on the configured network" };
   return persist(t, hash, t.user_id, v);
@@ -82,10 +88,29 @@ const gate = async (req, res, next) => {
 };
 const signText = (uid, nonce) => `Link this wallet to your Circle account.\nAccount: ${uid}\nNonce: ${nonce}\nSigning is free and gives Circle no access to your funds.`;
 
-r.get("/config", (_q, res) => res.json({
+r.get("/config", async (req, res) => {
+  const needsKyc = e.REQUIRE_KYC_FOR_CRYPTO === "1" &&
+    (await query("SELECT kyc_status FROM users WHERE id=$1", [req.user.sub])).rows[0]?.kyc_status !== "verified";
+  res.json({ needsKyc, exchangeEnabled: exchangeEnabled(), minConf: cfg.minConf,
   enabled: enabled(), chainId: cfg.chainId, chainName: cfg.chainName, token: cfg.token, treasury: cfg.treasury,
   decimals: cfg.decimals, symbol: cfg.symbol, explorer: cfg.explorer, testToken: cfg.testToken,
-}));
+  });
+});
+
+r.get("/balance/:address", gate, async (req,res)=>{
+  res.set("Cache-Control","no-store");
+  const address=req.params.address.toLowerCase();
+  if(!ethers.isAddress(address)) return fail(res,400,"Invalid wallet address");
+  const {rows}=await query("SELECT 1 AS ok FROM wallets WHERE user_id=$1 AND address=$2",[req.user.sub,address]);
+  if(!rows.length) return fail(res,404,"Link this wallet first");
+  try {
+    const token=new ethers.Contract(cfg.token,["function balanceOf(address) view returns(uint256)"],provider);
+    const block=await provider.getBlockNumber();
+    const [units,native]=await Promise.all([token.balanceOf(address,{blockTag:block}),provider.getBalance(address,block)]);
+    res.json({address,chainId:cfg.chainId,block,token:ethers.formatUnits(units,cfg.decimals),
+      symbol:cfg.symbol,gas:ethers.formatEther(native),native:[137,80002].includes(cfg.chainId)?"POL":"ETH"});
+  } catch {return fail(res,503,"Balance unavailable. Tap the wallet to retry.");}
+});
 
 r.get("/wallets", async (req, res) => {
   const { rows } = await query("SELECT address,chain_id,CONVERT(varchar(19),linked_at,120) AS at FROM wallets WHERE user_id=$1 ORDER BY id", [req.user.sub]);
@@ -121,17 +146,49 @@ r.post("/tx", gate, async (req, res) => {
   const hash = p.data.txHash.toLowerCase();
   const { rows: [old] } = await query("SELECT * FROM crypto_transactions WHERE tx_hash=$1", [hash]);
   if (old && !same(old.user_id, req.user.sub)) return fail(res, 409, "This transaction was already submitted");
+  if (old && (Number(old.chain_id) !== cfg.chainId || !same(old.token_address,cfg.token) || !same(old.to_address,cfg.treasury))) return fail(res,409,"Transaction belongs to another payment configuration");
+  if (old?.status === "confirmed" || old?.reason?.startsWith("Admin:")) return res.json({ status:old.status, reason:old.reason });
   let v;
   try { v = await verifyTx(hash, req.user.sub); } catch { return fail(res, 503, "Could not reach the blockchain node. Try again shortly."); }
   if (v.status === "notfound") return fail(res, 404, "Transaction not found on the configured network yet. Wait a few seconds and try again.");
+  if (!old && v.status !== "confirmed" && !(v.status === "pending" && v.amount)) return fail(res, 400, v.reason || "Wait for mining");
   const out = await persist(old, hash, req.user.sub, v);
   if (!old) audit(req, "crypto_tx_submitted");
   res.json({ status: out.status, reason: out.reason });
 });
 
 r.get("/tx", async (req, res) => {
-  const { rows } = await query(`SELECT id,tx_hash,status,reason,from_address,to_address,amount_units,block_number,purpose,CONVERT(varchar(19),created_at,120) AS at
-    FROM crypto_transactions WHERE user_id=$1 ORDER BY id DESC`, [req.user.sub]);
+  const { rows } = await query(`SELECT id,tx_hash,status,reason,from_address,to_address,CONVERT(varchar(20),amount_units) AS amount_units,block_number,purpose,CONVERT(varchar(19),created_at,120) AS at
+    FROM crypto_transactions WHERE user_id=$1 AND chain_id=$2 AND token_address=$3 AND to_address=$4 ORDER BY id DESC`, [req.user.sub,cfg.chainId,cfg.token.toLowerCase(),cfg.treasury.toLowerCase()]);
   res.json(rows.map(t => ({ ...t, tx_hash: String(t.tx_hash).trim() })));
 });
+export async function readDeposit(hash) {
+  if (!exchangeEnabled()) throw Error("Exchange payments unavailable");
+  const receipt = await provider.getTransactionReceipt(hash);
+  return inspectDeposit(receipt, cfg);
+}
+
+r.get("/claims", async (req, res) => {
+  res.json((await query(`SELECT tx_hash,status,CONVERT(varchar(20),units) AS units FROM deposit_claims
+    WHERE user_id=$1 AND chain_id=$2 AND token=$3 AND treasury=$4 ORDER BY id DESC`,
+    [req.user.sub, cfg.chainId, cfg.token.toLowerCase(), cfg.treasury.toLowerCase()])).rows);
+});
+
+r.post("/claims", gate, async (req, res) => {
+  const hash = String(req.body?.txHash || "").trim().toLowerCase();
+  if (!/^0x[a-f0-9]{64}$/.test(hash)) return fail(res, 400, "Enter the on-chain transaction hash.");
+  let d;
+  try { d = await readDeposit(hash); }
+  catch (err) { return fail(res, 400, err.code ? "Network unavailable" : err.message); }
+  const result = await query(`INSERT INTO deposit_claims(user_id,tx_hash,chain_id,token,treasury,units,sender)
+    OUTPUT inserted.id SELECT $1,$2,$3,$4,$5,$6,$7
+    WHERE NOT EXISTS(SELECT 1 FROM crypto_transactions WHERE tx_hash=$2)
+    AND NOT EXISTS(SELECT 1 FROM deposit_claims WHERE tx_hash=$2 AND user_id=$1)
+    AND NOT EXISTS(SELECT 1 FROM wallets WHERE address=$7)`,
+    [req.user.sub, hash, cfg.chainId, cfg.token.toLowerCase(), cfg.treasury.toLowerCase(), d.units, d.sender]);
+  if (!result.rows.length) return fail(res, 409, "Already submitted or sent from a linked wallet. Check your history.");
+  audit(req, "deposit_claim:" + result.rows[0].id);
+  res.json({ status: "review" });
+});
+
 export default r;

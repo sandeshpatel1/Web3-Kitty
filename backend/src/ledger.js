@@ -1,5 +1,5 @@
 import { Router } from "express";
-import crypto from "crypto";
+
 import { z } from "zod";
 import { query } from "./db.js";
 import { requireAuth } from "./auth.js";
@@ -71,23 +71,7 @@ r.get("/my/cycles", async (req, res) => {
   res.json(rows);
 });
 
-// TEST MODE: records the payment in the ledger. In production this runs from a payment-gateway webhook instead.
-r.post("/cycles/:cid/contribute", async (req, res) => {
-  const { rows: [o] } = await query(`SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRAN;
-    DECLARE @k UNIQUEIDENTIFIER,@st VARCHAR(12),@c BIGINT,@n INT,@paid INT;
-    SELECT @k=kitty_id,@st=status FROM cycles WITH (UPDLOCK) WHERE id=$1;
-    IF @st IS NULL OR @st<>'collecting' BEGIN ROLLBACK; SELECT 'not_collecting' AS err; RETURN; END
-    IF NOT EXISTS(SELECT 1 FROM kitty_members WHERE kitty_id=@k AND user_id=$2) BEGIN ROLLBACK; SELECT 'not_member' AS err; RETURN; END
-    IF EXISTS(SELECT 1 FROM contributions WHERE cycle_id=$1 AND user_id=$2) BEGIN ROLLBACK; SELECT 'already_paid' AS err; RETURN; END
-    SELECT @c=contribution_paise FROM kitties WHERE id=@k;
-    INSERT INTO contributions(cycle_id,user_id,amount_paise,idempotency_key) VALUES($1,$2,@c,$3);
-    INSERT INTO ledger_entries(kitty_id,cycle_id,user_id,entry_type,amount_paise) VALUES(@k,$1,$2,'contribution',@c);
-    SELECT @n=COUNT(*) FROM kitty_members WHERE kitty_id=@k; SELECT @paid=COUNT(*) FROM contributions WHERE cycle_id=$1;
-    IF @paid>=@n UPDATE cycles SET status='bidding' WHERE id=$1;
-    COMMIT; SELECT 'ok' AS result,@paid AS paid,@n AS total;`, [req.params.cid, req.user.sub, crypto.randomUUID()]);
-  if (o?.err) return fail(res, 400, ERR[o.err]);
-  audit(req, "contribute"); res.json(o);
-});
+r.post("/cycles/:cid/contribute", (_req,res) => fail(res,410,"Use verified contribution checkout"));
 
 r.post("/cycles/:cid/bid", async (req, res) => {
   const p = z.object({ discount_pct: z.coerce.number().int().min(0) }).safeParse(req.body);

@@ -1,3 +1,4 @@
+import { Checkout } from "./Checkout.jsx";
 import { useCallback, useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Plus, Copy, Play, Gavel, Check, X, ShieldCheck } from "lucide-react";
@@ -15,9 +16,14 @@ const fade = i => ({ initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0
 
 export function Contributions() {
   const [rows, load, e0] = useLoad("/my/cycles"), [msg, setMsg] = useState(""), [err, setErr] = useState("");
-  const pay = async c => { setErr(""); setMsg(""); try { await api(`/cycles/${c.cycle_id}/contribute`, {}); setMsg(`Paid ${inr(c.amount)} to ${c.name} (test mode)`); load(); } catch (x) { setErr(x.message); } };
+  const [selected,setSelected]=useState(null);
+  const paid=useCallback(intent=>{
+    setSelected(null); setMsg("Contribution recorded · "+intent.amount+" "+intent.asset+" · "+intent.id); load();
+  },[load]);
+  const pay=c=>{setErr("");setMsg("");setSelected(c)};
+  if(selected) return <Checkout cycle={selected} paid={paid} close={()=>{setSelected(null);load()}} />;
   return (<>
-    {head("Contributions", "Pay your share each cycle. Test mode: no real money moves yet.")}
+    {head("Contributions", "Choose an unpaid cycle to review your payment or resume checkout.")}
     <Note err={err || e0} msg={msg} />
     {!rows ? <div className="boot" /> : !rows.length ? <p className="empty">Nothing due. Start a circle from My Circles.</p> :
       <div className="grid">{rows.map((c, i) => (

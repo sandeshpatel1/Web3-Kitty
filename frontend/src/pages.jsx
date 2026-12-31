@@ -169,7 +169,7 @@ function SettingsPage({ ctx }) {
 }
 
 const SOON = {
-  contributions: [Receipt, "Contributions", "Pay each cycle with UPI AutoPay, see what’s due and download receipts."],
+  contributions: [Receipt, "Contributions", "Review dues and pay a cycle with a verified checkout."],
   bids: [Gavel, "Bids & Auctions", "Open a bidding round, place discounts and watch the winner get picked live."],
   wallet: [Wallet, "Wallet & Payouts", "Track balances, dividends and payouts to your verified bank account."],
   help: [CircleHelp, "Help & Support", "Guides, FAQs and a way to reach the team."],

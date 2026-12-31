@@ -1,0 +1,211 @@
+diff --git a/frontend/src/crypto.jsx b/frontend/src/crypto.jsx
+index 0812561..386ef82 100644
+--- a/frontend/src/crypto.jsx
++++ b/frontend/src/crypto.jsx
+@@ -1,8 +1,9 @@
+-import { useCallback, useEffect, useState } from "react";
++import { useCallback, useEffect, useRef, useState } from "react";
+ import { motion } from "motion/react";
+ import { BrowserProvider, Contract, parseUnits } from "ethers";
+ import { Link2, Send, Droplets, ExternalLink, Wallet as WalletIcon } from "lucide-react";
+ import { api } from "./api";
++import { connectWallet, findWallet } from "./connectWallet.js";
+ import { spring, Field, Btn, Tilt, Note } from "./ui.jsx";
+ 
+ const ABI = ["function mint(address,uint256)", "function transfer(address,uint256) returns (bool)", "function balanceOf(address) view returns (uint256)"];
+@@ -11,9 +12,11 @@ const fmt = (u, d) => (Number(u) / 10 ** d).toLocaleString("en-IN", { maximumFra
+ const why = x => (x?.code === "ACTION_REJECTED" ? "You rejected the request in your wallet" : x?.shortMessage || x?.message || "Something went wrong");
+ const badge = s => ({ confirmed: "verified", failed: "rejected", rejected: "rejected" }[s] || "pending");
+ const sleep = ms => new Promise(r => setTimeout(r, ms));
+-const signer = () => new BrowserProvider(window.ethereum).getSigner();
++
+ 
+ export function CryptoWallet() {
++  const wallet = useRef(null);
++  const signer = () => new BrowserProvider(wallet.current).getSigner(account);
+   const [cfg, setCfg] = useState(null), [wallets, setWallets] = useState([]), [txs, setTxs] = useState([]);
+   const [account, setAccount] = useState(""), [bal, setBal] = useState(null), [amount, setAmount] = useState("10");
+   const [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
+@@ -30,19 +33,18 @@ export function CryptoWallet() {
+   }, [txs, loadAll]);
+ 
+   const readBal = useCallback(async a => {
+-    if (!cfg || !a || !window.ethereum) return;
+-    try { setBal(await new Contract(cfg.token, ABI, new BrowserProvider(window.ethereum)).balanceOf(a)); } catch { /* wrong network or no token yet */ }
++    if (!cfg || !a || !wallet.current) return;
++    try { setBal(await new Contract(cfg.token, ABI, new BrowserProvider(wallet.current)).balanceOf(a)); } catch { /* wrong network or no token yet */ }
+   }, [cfg]);
+ 
+   const run = (label, fn) => async () => { setBusy(label); setErr(""); setMsg(""); try { await fn(); } catch (x) { setErr(why(x)); } setBusy(""); };
+   const linked = wallets.some(w => w.address === account);
+ 
+   const connect = run("connect", async () => {
+-    if (!window.ethereum) throw new Error("No wallet found. Install MetaMask (or another EVM wallet) and reload this page.");
+-    const [a] = await new BrowserProvider(window.ethereum).send("eth_requestAccounts", []);
+-    try { await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x" + cfg.chainId.toString(16) }] }); }
+-    catch { throw new Error(`Switch your wallet to ${cfg.chainName} (chain ${cfg.chainId}) and connect again`); }
+-    setAccount(a.toLowerCase()); readBal(a);
++    const provider = findWallet(window);
++    const address = await connectWallet(provider, cfg);
++    wallet.current = provider;
++    setAccount(address); readBal(address);
+   });
+ 
+   const link = run("link", async () => {
+@@ -85,7 +87,7 @@ export function CryptoWallet() {
+     <div className="two">
+       <Tilt className="glass card">
+         <h3>1. Connect and link your wallet</h3>
+-        {!account ? <Btn disabled={!cfg.enabled || busy === "connect"} onClick={connect}><WalletIcon size={17} /> {busy === "connect" ? "Opening wallet…" : "Connect wallet"}</Btn> : <>
++        {!account ? <Btn disabled={!cfg.enabled || busy === "connect"} onClick={connect}><WalletIcon size={17} /> {busy === "connect" ? "Connecting to wallet…" : "Connect wallet"}</Btn> : <>
+           <div className="row-line"><b>Connected</b><span>{short(account)}</span></div>
+           <div className="row-line"><b>{cfg.symbol} balance</b><span>{bal == null ? "-" : fmt(bal, cfg.decimals)}</span></div>
+           <div className="row-line"><b>Linked to your account</b><span>{linked ? "Yes" : "Not yet"}</span></div>
+diff --git a/frontend/src/connectWallet.js b/frontend/src/connectWallet.js
+new file mode 100644
+index 0000000..9017b8c
+--- /dev/null
++++ b/frontend/src/connectWallet.js
+@@ -0,0 +1,61 @@
++// Ask extensions directly in case another wallet owns window.ethereum.
++export function findWallet(browser) {
++  let metamask;
++  function announced({ detail }) {
++    if (detail?.info?.rdns === "io.metamask" && typeof detail.provider?.request === "function") {
++      metamask = detail.provider;
++    }
++  }
++  browser.addEventListener("eip6963:announceProvider", announced);
++  try {
++    browser.dispatchEvent(new Event("eip6963:requestProvider"));
++  } finally {
++    browser.removeEventListener("eip6963:announceProvider", announced);
++  }
++  return metamask ?? browser.ethereum?.providers?.find(p => p?.isMetaMask) ?? browser.ethereum;
++}
++
++async function request(provider, method, params = []) {
++  const interactive = method === "eth_requestAccounts" || method === "wallet_switchEthereumChain";
++  let timer;
++  try {
++    const timeout = new Promise((_, reject) => {
++      timer = setTimeout(() => reject(new Error(interactive
++        ? "Wallet request timed out. Open your wallet, resolve any pending request and try again."
++        : "Wallet is not responding. Restart the wallet extension and reload this page."
++      )), interactive ? 60000 : 8000);
++    });
++    return await Promise.race([provider.request({ method, params }), timeout]);
++  } catch (error) {
++    const code = error?.code;
++    let message = error?.message || String(error);
++    if (code === 4001) message = "You rejected the request in your wallet.";
++    if (code === -32002) message = "A request is already pending. Open your wallet and resolve it before retrying.";
++    if (code === 4900) message = "Wallet disconnected. Reopen the extension and reload this page.";
++    if (error?.cause?.message) message += " — " + error.cause.message;
++    const label = code == null ? method : `${method} (${code})`;
++    throw new Error(`${label} failed. ${message}`, { cause: error });
++  } finally {
++    clearTimeout(timer);
++  }
++}
++
++export async function connectWallet(provider, { chainId, chainName }) {
++  if (typeof provider?.request !== "function") throw new Error("No wallet detected. Enable MetaMask or another EVM wallet, allow site access and reload this page.");
++
++  let accounts = await request(provider, "eth_accounts");
++  if (!accounts?.length) accounts = await request(provider, "eth_requestAccounts");
++  if (!accounts?.[0]) throw new Error("Unlock your wallet and select an account.");
++
++  if (Number(await request(provider, "eth_chainId")) !== chainId) {
++    const guidance = `Switch your wallet to ${chainName} (chain ${chainId}) and connect again.`;
++    try {
++      await request(provider, "wallet_switchEthereumChain", [{ chainId: "0x" + chainId.toString(16) }]);
++    } catch (error) {
++      if ([4902, 4200, -32601].includes(error.cause?.code)) throw new Error(`${error.message} ${guidance}`, { cause: error });
++      throw error;
++    }
++    if (Number(await request(provider, "eth_chainId")) !== chainId) throw new Error(guidance);
++  }
++  return accounts[0].toLowerCase();
++}
+diff --git a/frontend/test/connectWallet.test.js b/frontend/test/connectWallet.test.js
+new file mode 100644
+index 0000000..9a4e7d0
+--- /dev/null
++++ b/frontend/test/connectWallet.test.js
+@@ -0,0 +1,75 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { connectWallet, findWallet } from "../src/connectWallet.js";
++
++const config = { chainId: 11155111, chainName: "Sepolia" };
++const account = "0x" + "AB".repeat(20);
++
++test("reuses access without prompting or switching networks", async () => {
++  const calls = [];
++  const address = await connectWallet({ request({ method }) {
++    calls.push(method);
++    return method === "eth_accounts" ? [account] : "0xaa36a7";
++  } }, config);
++  assert.equal(address, account.toLowerCase());
++  assert.deepEqual(calls, ["eth_accounts", "eth_chainId"]);
++});
++
++test("requests permission and verifies a network change", async () => {
++  let chain = "0x1";
++  const address = await connectWallet({ request({ method, params }) {
++    if (method === "eth_accounts") return [];
++    if (method === "eth_requestAccounts") return [account];
++    if (method === "eth_chainId") return chain;
++    assert.equal(method, "wallet_switchEthereumChain");
++    chain = params[0].chainId;
++  } }, config);
++  assert.equal(chain, "0xaa36a7");
++  assert.equal(address, account.toLowerCase());
++});
++
++test("a stalled chain ID lookup times out and the user can retry", async t => {
++  t.mock.timers.enable({ apis: ["setTimeout"] });
++  let stalled = true;
++  const provider = { request({ method }) {
++    if (method === "eth_accounts") return [account];
++    return stalled ? new Promise(() => {}) : "0xaa36a7";
++  } };
++  const pending = connectWallet(provider, config);
++  await new Promise(resolve => setImmediate(resolve));
++  t.mock.timers.tick(8000);
++  await assert.rejects(pending, /not responding/);
++  stalled = false;
++  assert.equal(await connectWallet(provider, config), account.toLowerCase());
++});
++
++for (const [code, message] of [[4001, /rejected/], [-32002, /already pending/], [4900, /disconnected/]]) {
++  test(`explains wallet error ${code}`, async () => {
++    const provider = { request: () => Promise.reject({ code }) };
++    await assert.rejects(connectWallet(provider, config), message);
++  });
++}
++
++test("prefers an announced MetaMask over a broken default provider", () => {
++  const browser = new EventTarget();
++  browser.ethereum = { request() { throw new Error("broken"); } };
++  const provider = { request() {} };
++  browser.addEventListener("eip6963:requestProvider", () => {
++    browser.dispatchEvent(new CustomEvent("eip6963:announceProvider", {
++      detail: { info: { rdns: "io.metamask" }, provider }
++    }));
++  }, { once: true });
++  assert.equal(findWallet(browser), provider);
++  assert.equal(findWallet(browser), browser.ethereum);
++});
++
++test("reports a missing wallet", async () => {
++  await assert.rejects(connectWallet(undefined, config), /No wallet detected/);
++});
++
++test("shows the failing method and nested extension error", async () => {
++  const provider = { request() {
++    throw new Error("Failed to connect to MetaMask", { cause: new Error("MetaMask extension not found") });
++  } };
++  await assert.rejects(connectWallet(provider, config), /eth_accounts failed.*MetaMask extension not found/);
++});

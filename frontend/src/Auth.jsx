@@ -10,7 +10,7 @@ function Ring() {
 }
 
 export default function Auth({ onAuth }) {
-  const token = new URLSearchParams(location.search).get("reset");
+  const token = new URLSearchParams(location.hash.slice(1)).get("reset") || new URLSearchParams(location.search).get("reset");
   const [view, setView] = useState(token ? "reset" : "login");
   const [v, set] = useForm({ name: "", email: "", phone: "", dob: "", password: "", consent: false });
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
@@ -21,7 +21,7 @@ export default function Auth({ onAuth }) {
     try {
       if (view === "login") onAuth(await api("/auth/login", { email: v.email, password: v.password }));
       if (view === "register") onAuth(await api("/auth/register", v));
-      if (view === "forgot") { await api("/auth/forgot", { email: v.email }); setMsg("If that email is registered, a reset link is on its way."); }
+      if (view === "forgot") { const result=await api("/auth/forgot", { email: v.email }); setMsg(result.local ? "For a registered account, open the private link in the backend terminal within 30 minutes. Local mode does not send email." : "If that email is registered, check your inbox."); }
       if (view === "reset") { await api("/auth/reset", { token, password: v.password }); history.replaceState(null, "", "/"); go("login"); setMsg("Password updated. Sign in with your new password."); }
     } catch (x) { setErr(x.message); }
     setBusy(false);
@@ -39,12 +39,13 @@ export default function Auth({ onAuth }) {
               <div className="row"><Field label="Mobile" inputMode="numeric" maxLength={10} autoComplete="tel-national" required value={v.phone} onChange={set("phone")} />
                 <Field label="Date of birth" type="date" required value={v.dob} onChange={set("dob")} /></div></>}
             {view !== "reset" && <Field label="Email" type="email" autoComplete="email" required value={v.email} onChange={set("email")} />}
+            {view === "reset" && <p>Use 10 or more characters with an uppercase letter, a lowercase letter and a number.</p>}
             {view !== "forgot" && <Field label={view === "reset" ? "New password" : "Password"} type="password" required minLength={view === "login" ? 1 : 10}
               autoComplete={view === "login" ? "current-password" : "new-password"} value={v.password} onChange={set("password")} />}
             {view === "register" && <label className="check"><input type="checkbox" checked={v.consent} onChange={set("consent")} />
               <span>I am 18+, and I agree to the terms and privacy policy.</span></label>}
             <AnimatePresence>{(err || msg) && <motion.p key={err || msg} role="status" className={err ? "err" : "ok"} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0 }}>{err || msg}</motion.p>}</AnimatePresence>
-            <Btn disabled={busy}>{busy ? "One moment…" : { login: "Sign in", register: "Create account", forgot: "Send reset link", reset: "Update password" }[view]}</Btn>
+            <Btn disabled={busy}>{busy ? "One moment…" : { login: "Sign in", register: "Create account", forgot: "Request reset link", reset: "Update password" }[view]}</Btn>
             <nav className="links">
               {view === "login" && <><a onClick={() => go("forgot")}>Forgot password?</a><a onClick={() => go("register")}>Create account</a></>}
               {view !== "login" && <a onClick={() => go("login")}>Back to sign in</a>}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence, MotionConfig, useScroll, useTransform, useMotionTemplate } from "motion/react";
+import { motion, AnimatePresence, MotionConfig, useScroll} from "motion/react";
 import { LayoutDashboard, Users, Receipt, Gavel, Wallet, UserRound, ShieldCheck, Settings as Cog, CircleHelp, Bell, Search, Sun, Moon, Menu, PanelLeftClose, PanelLeftOpen, LogOut, Crown, Coins, ShieldAlert } from "lucide-react";
 import { api } from "./api";
 import Auth from "./Auth.jsx";
@@ -13,7 +13,7 @@ const NAV = [
   { id: "contributions", label: "Contributions", icon: Receipt, group: "Money" },
   { id: "bids", label: "Bids & Auctions", icon: Gavel, group: "Money" },
   { id: "wallet", label: "Wallet & Payouts", icon: Wallet, group: "Money" },
-  { id: "cryptowallet", label: "Crypto Wallet", icon: Coins, group: "Money" },
+  { id: "cryptowallet", label: "Crypto payments", icon: Coins, group: "Money" },
   { id: "profile", label: "Profile", icon: UserRound, group: "Account" },
   { id: "kyc", label: "KYC & Bank", icon: ShieldCheck, group: "Account" },
   { id: "settings", label: "Settings", icon: Cog, group: "Account" },
@@ -51,10 +51,11 @@ function Sidebar({ nav, cur, go, collapsed, drawer, closeDrawer, pct }) {
 }
 
 function Navbar({ nav, cur, go, user, isDark, mode, changeMode, onMenu, collapsed, onCollapse, onOut }) {
-  const { scrollY, scrollYProgress } = useScroll();
-  const h = useTransform(scrollY, [0, 80], [76, 58]);
-  const blur = useTransform(scrollY, [0, 80], [6, 26]);
-  const bf = useMotionTemplate`blur(${blur}px) saturate(180%)`;
+  // const { scrollY, scrollYProgress } = useScroll();
+  // const h = useTransform(scrollY, [0, 80], [76, 58]);
+  // const blur = useTransform(scrollY, [0, 80], [6, 26]);
+  // const bf = useMotionTemplate`blur(${blur}px) saturate(180%)`;
+  const { scrollYProgress } = useScroll();
   const [q, setQ] = useState(""), [focus, setFocus] = useState(false), input = useRef();
   useEffect(() => {
     const k = e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); input.current?.focus(); } };
@@ -63,7 +64,7 @@ function Navbar({ nav, cur, go, user, isDark, mode, changeMode, onMenu, collapse
   const hits = q ? nav.filter(n => n.label.toLowerCase().includes(q.toLowerCase())) : [];
   const initials = user.name.split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase();
   return (
-    <motion.header className="nav glass" style={{ height: h, backdropFilter: bf, WebkitBackdropFilter: bf }}>
+    <motion.header className="nav glass" style={{ height: 66 }}>
       <motion.div className="progress" style={{ scaleX: scrollYProgress }} />
       <button className="icon-btn only-m" onClick={onMenu} aria-label="Open menu"><Menu size={20} /></button>
       <button className="icon-btn only-d" onClick={onCollapse} aria-label="Collapse sidebar">{collapsed ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}</button>
@@ -123,7 +124,7 @@ function Shell({ user, onOut, theme, reduce, setReduce }) {
 export default function App() {
   const [user, setUser] = useState(undefined), [mode, setM] = useState(getMode());
   const [reduce, setReduce] = useState(() => { try { return localStorage.getItem("circle-reduce") === "1"; } catch { return false; } });
-  useEffect(() => { api("/auth/me").then(setUser).catch(() => setUser(null)); }, []);
+  useEffect(() => { if(location.hash.startsWith("#reset=") || new URLSearchParams(location.search).has("reset")){setUser(null);return;} api("/auth/me").then(setUser).catch(() => setUser(null)); }, []);
   useEffect(() => {
     document.documentElement.dataset.motion = reduce ? "reduced" : "";
     try { localStorage.setItem("circle-reduce", reduce ? "1" : "0"); } catch {}

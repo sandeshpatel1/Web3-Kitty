@@ -109,3 +109,10 @@ select option{background:var(--solid)}
 .detail{margin-top:1.2rem}.chips.left{justify-content:flex-start;margin:1rem 0}.chip.won{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}.chip.code{cursor:pointer}.chip.code b{color:var(--ink);letter-spacing:.12em}
 .detail .btnrow{margin-bottom:1rem;flex-wrap:wrap}.seg.wide{max-width:560px;margin-bottom:1.2rem}.acts{white-space:nowrap}
 .mini{width:30px;height:30px;border-radius:9px;border:1px solid var(--line);background:none;cursor:pointer;color:var(--ink);margin-right:6px}.mini.ok:hover{color:var(--ok)}.mini.no:hover{color:var(--err)}
+
+.reset-link-action{color:var(--ink);background:none;border:none;text-decoration:underline;text-underline-offset:3px;cursor:pointer;font:inherit;font-size:.82rem;padding:.45rem 0}
+.reset-link-action:hover{color:var(--a1)}
+.reset-link-dialog{margin:auto;width:min(440px,92vw);max-height:90dvh;overflow:auto;background:var(--solid);color:var(--ink);border:1px solid var(--line);border-radius:20px;padding:1.6rem}
+.reset-link-dialog::backdrop{background:rgba(3,6,19,.72)}
+.reset-link-dialog p{margin:.9rem 0;line-height:1.5}
+.reset-link-dialog .btn{width:100%;margin-top:.75rem}

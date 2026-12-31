@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import argon2 from "argon2";
 import jwt from "jsonwebtoken";
-import crypto from "crypto";
+import { resetLink, redeem } from "./recovery.js";
 import rateLimit from "express-rate-limit";
 import { query } from "./db.js";
 import { sendMail } from "./mailer.js";
@@ -12,15 +12,18 @@ const limiter = rateLimit({ windowMs: 15 * 60_000, max: 30 });
 const pw = z.string().min(10, "Use at least 10 characters").max(128)
   .refine(s => /[a-z]/.test(s) && /[A-Z]/.test(s) && /\d/.test(s), "Mix upper case, lower case and a number");
 const cookieOpts = { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 7 * 864e5, path: "/" };
-const sign = u => jwt.sign({ sub: u.id, role: u.role }, process.env.JWT_SECRET, { expiresIn: "7d" });
+const sign = u => jwt.sign({ sub: u.id, role: u.role, ver: u.session_version ?? 0 }, process.env.JWT_SECRET, { expiresIn: "7d" });
 const pub = u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, kyc_status: u.kyc_status, role: u.role });
-const sha = s => crypto.createHash("sha256").update(s).digest("hex");
 const audit = (req, uid, action) => query("INSERT INTO audit_log(user_id,action,ip) VALUES($1,$2,$3)", [uid, action, req.ip]).catch(() => {});
 const bad = (res, e) => res.status(400).json({ error: e.issues?.[0]?.message || "Invalid input" });
 
-export function requireAuth(req, res, next) {
-  try { req.user = jwt.verify(req.cookies.token, process.env.JWT_SECRET); next(); }
-  catch { res.status(401).json({ error: "Not signed in" }); }
+export async function requireAuth(req, res, next) {
+  try { req.user = jwt.verify(req.cookies.token, process.env.JWT_SECRET); }
+  catch { return res.status(401).json({ error: "Not signed in" }); }
+  const {rows:[user]}=await query("SELECT session_version,role FROM users WHERE id=$1",[req.user.sub]);
+  if(!user || (req.user.ver ?? 0)!==user.session_version) return res.status(401).json({error:"Sign in again"});
+  req.user.role=user.role;
+  next();
 }
 
 r.post("/register", limiter, async (req, res) => {
@@ -50,7 +53,7 @@ r.post("/register", limiter, async (req, res) => {
 r.post("/login", limiter, async (req, res) => {
   const p = z.object({ email: z.string().toLowerCase().email(), password: z.string().min(1) }).safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: "Enter your email and password" });
-  const { rows: [u] } = await query("SELECT id,name,email,phone,kyc_status,role,password_hash,failed_attempts,CASE WHEN locked_until>SYSUTCDATETIME() THEN 1 ELSE 0 END AS is_locked FROM users WHERE email=$1", [p.data.email]);
+  const { rows: [u] } = await query("SELECT id,name,email,phone,kyc_status,role,session_version,password_hash,failed_attempts,CASE WHEN locked_until>SYSUTCDATETIME() THEN 1 ELSE 0 END AS is_locked FROM users WHERE email=$1", [p.data.email]);
   const fail = () => res.status(401).json({ error: "Incorrect email or password" });
   if (!u) { await argon2.hash("timing"); return fail(); }
   if (u.is_locked)
@@ -67,24 +70,22 @@ r.post("/login", limiter, async (req, res) => {
 });
 
 r.post("/forgot", limiter, async (req, res) => {
-  const email = String(req.body.email || "").toLowerCase();
+  const email = String(req.body?.email || "").trim().toLowerCase();
   const { rows: [u] } = await query("SELECT id FROM users WHERE email=$1", [email]);
+  if(process.env.NODE_ENV==="production") return res.status(503).json({error:"Password recovery email delivery is not configured. Contact support."});
   if (u) {
-    const t = crypto.randomBytes(32).toString("hex");
-    await query("INSERT INTO password_resets(user_id,token_hash,expires_at) VALUES($1,$2,DATEADD(minute,30,SYSUTCDATETIME()))", [u.id, sha(t)]);
-    await sendMail(email, "Reset your Circle password", `${process.env.APP_URL}/?reset=${t}\nValid for 30 minutes.`);
+    await sendMail(email, "Reset your Circle password", (await resetLink(u.id))+"\nValid for 30 minutes.");
     audit(req, u.id, "reset_requested");
   }
-  res.json({ ok: true }); // same answer whether or not the email exists
+  res.json({ ok: true, local: process.env.NODE_ENV !== "production" });
 });
 
 r.post("/reset", limiter, async (req, res) => {
   const p = z.object({ token: z.string().length(64), password: pw }).safeParse(req.body);
   if (!p.success) return bad(res, p.error);
-  const { rows: [t] } = await query(
-    "UPDATE password_resets SET used=1 OUTPUT INSERTED.user_id WHERE token_hash=$1 AND used=0 AND expires_at>SYSUTCDATETIME()", [sha(p.data.token)]);
+  const t=await redeem(p.data.token,await argon2.hash(p.data.password));
   if (!t) return res.status(400).json({ error: "This reset link is invalid or has expired" });
-  await query("UPDATE users SET password_hash=$1, failed_attempts=0, locked_until=NULL WHERE id=$2", [await argon2.hash(p.data.password), t.user_id]);
+  res.clearCookie("token",{path:"/"});
   audit(req, t.user_id, "password_reset");
   res.json({ ok: true });
 });
@@ -99,7 +100,15 @@ r.post("/change-password", requireAuth, async (req, res) => {
   if (!p.success) return bad(res, p.error);
   const { rows: [u] } = await query("SELECT password_hash FROM users WHERE id=$1", [req.user.sub]);
   if (!u || !(await argon2.verify(u.password_hash, p.data.current))) return res.status(400).json({ error: "Current password is incorrect" });
-  await query("UPDATE users SET password_hash=$1 WHERE id=$2", [await argon2.hash(p.data.password), req.user.sub]);
+  const {rows:[updated]}=await query(`SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRAN;
+    DECLARE @changed INT;
+    UPDATE users SET password_hash=$1,session_version=session_version+1 WHERE id=$2 AND session_version=$3;
+    SET @changed=@@ROWCOUNT;
+    IF @changed=1 UPDATE password_resets SET used=1 WHERE user_id=$2;
+    COMMIT; SELECT id,role,session_version FROM users WHERE id=$2 AND @changed=1;`,
+    [await argon2.hash(p.data.password),req.user.sub,req.user.ver??0]);
+  if(!updated) return res.status(409).json({error:"Sign in again"});
+  res.cookie("token",sign(updated),cookieOpts);
   audit(req, req.user.sub, "password_changed");
   res.json({ ok: true });
 });

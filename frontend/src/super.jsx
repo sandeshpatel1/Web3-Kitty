@@ -1,3 +1,7 @@
+import ResetLinkDialog from "./ResetLinkDialog.jsx";
+import { BinancePay } from "./BinancePay";
+import { Deposits } from "./Deposits";
+import { formatUnits } from "ethers";
 import { useCallback, useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Check, X, RefreshCw, ExternalLink } from "lucide-react";
@@ -18,8 +22,9 @@ function useLoad(path) {
 }
 const Table = ({ children }) => <div className="glass card scrollx"><table className="tbl">{children}</table></div>;
 
-function Tab({ tab, me }) {
+function Tab({ tab, me, cfg }) {
   const [d, load, e0] = useLoad("/super/" + tab), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [q, setQ] = useState("");
+  const [resetUser,setResetUser] = useState(null);
   const act = async (fn, ok) => { setErr(""); setMsg(""); try { await fn(); setMsg(ok); load(); } catch (x) { setErr(x.message); } };
   if (e0) return <p className="err">{e0}</p>;
   if (!d) return <div className="boot" />;
@@ -33,12 +38,13 @@ function Tab({ tab, me }) {
   if (tab === "users") {
     const rows = d.filter(u => !q || (u.name + u.email + u.phone).toLowerCase().includes(q.toLowerCase()));
     return (<>
+      {resetUser && <ResetLinkDialog user={resetUser} dismiss={() => setResetUser(null)} />}
       <input placeholder="Search name, email or mobile" value={q} onChange={e => setQ(e.target.value)} style={{ maxWidth: 360, marginBottom: "1rem" }} />
       <Note err={err} msg={msg} />
       <Table><thead><tr><th>Member</th><th>Bank</th><th>KYC</th><th>Wallets</th><th>Role</th><th /></tr></thead><tbody>
         {rows.map(u => (
           <tr key={u.id}>
-            <td>{u.name}<br /><small className="mute">{u.email} · {u.phone}</small></td>
+            <td>{u.name}<br /><small className="mute">{u.email} · {u.phone}</small><br /><button type="button" className="reset-link-action" onClick={() => setResetUser(u)}>Reset password</button></td>
             <td>{u.bank_name ? <>{u.bank_name} ••{u.account_last4}<br /><small className="mute">{u.ifsc}</small></> : "-"}</td>
             <td><span className={"badge " + badge(u.kyc_status)}>{u.kyc_status}</span>{u.kyc_note && <><br /><small className="mute">{u.kyc_note}</small></>}</td>
             <td>{u.wallets}</td>
@@ -54,17 +60,20 @@ function Tab({ tab, me }) {
   }
 
   if (tab === "crypto") return (<>
+    <Treasury />
+    <BinancePay admin />
+    {cfg?.enabled && <Deposits cfg={cfg} admin refresh={load} />}
     <Note err={err} msg={msg} />
     <Table><thead><tr><th>When (UTC)</th><th>Member</th><th>Transaction</th><th>From</th><th className="r">Amount</th><th>Status</th><th /></tr></thead><tbody>
       {d.map(t => (
         <tr key={t.id}>
           <td>{t.at}</td><td>{t.name}<br /><small className="mute">{t.email}</small></td>
-          <td><a href={`${window.__explorer || "https://sepolia.etherscan.io"}/tx/${t.tx_hash}`} target="_blank" rel="noreferrer">{short(t.tx_hash)} <ExternalLink size={12} /></a><br /><small className="mute">block {t.block_number ?? "-"}</small></td>
-          <td>{short(t.from_address)}</td><td className="r">{t.amount_units != null ? fmt(t.amount_units) : "-"}</td>
+          <td><a href={`${cfg?.explorer || ""}/tx/${t.tx_hash}`} target="_blank" rel="noreferrer">{short(t.tx_hash)} <ExternalLink size={12} /></a><br /><small className="mute">block {t.block_number ?? "-"}</small></td>
+          <td>{short(t.from_address)}</td><td className="r">{t.amount_units != null ? cfg ? formatUnits(t.amount_units,cfg.decimals) + " " + cfg.symbol : "…" : "-"}</td>
           <td><span className={"badge " + badge(t.status)}>{t.status}</span>{t.reason && <><br /><small className="mute">{t.reason}</small></>}</td>
           <td className="acts">
             <button className="mini" title="Recheck on-chain" onClick={() => act(() => api(`/super/crypto/${t.id}/recheck`, {}), "Rechecked")}><RefreshCw size={14} /></button>
-            <button className="mini no" title="Reject" onClick={() => { const reason = window.prompt("Reason for rejecting this payment"); if (reason) act(() => api(`/super/crypto/${t.id}/reject`, { reason }), "Payment rejected"); }}><X size={15} /></button>
+            <button disabled={t.status === "confirmed"} className="mini no" title="Reject" onClick={() => { const reason = window.prompt("Reason for rejecting this payment"); if (reason) act(() => api(`/super/crypto/${t.id}/reject`, { reason }), "Payment rejected"); }}><X size={15} /></button>
           </td>
         </tr>))}
       {!d.length && <tr><td colSpan="7" className="empty">No crypto transactions yet.</td></tr>}
@@ -76,7 +85,7 @@ function Tab({ tab, me }) {
       {!d.length && <tr><td colSpan="4" className="empty">No wallets linked yet.</td></tr>}</tbody></Table>);
 
   if (tab === "system") {
-    const rows = [["Crypto payments", d.enabled ? "Configured" : "Not configured"], ["Network", `${d.chainName} (chain ${d.chainId})`], ["Node reachable", d.rpcOk === undefined ? "-" : d.rpcOk ? `Yes, block ${d.block}` : "No: " + d.error],
+    const rows = [...(d.relay ? [["Test TON relay sender",d.relay.sender],["Relay balance (test TON)",d.relay.balance],["Relay checkout",d.relay.pending ? d.relay.pending.id+" · "+d.relay.pending.status : "Idle"]] : []),...(d.ton ? [["TON treasury",d.ton.recipient],["TON network",d.ton.network],["TON wallet status",d.ton.state],["Configured INR per TON",d.ton.rate/100]] : []),["Crypto payments", d.enabled ? "Configured" : "Not configured"], ["Network", `${d.chainName} (chain ${d.chainId})`], ["Node reachable", d.rpcOk === undefined ? "-" : d.rpcOk ? `Yes, block ${d.block}` : "No: " + d.error],
       ["Token contract", d.token || "-"], ["Treasury wallet", d.treasury || "-"], ["Treasury balance", d.treasuryToken != null ? `${d.treasuryToken} ${d.symbol} · ${Number(d.treasuryNative).toFixed(4)} native` : "-"],
       ["Confirmations required", d.minConf], ["KYC required for crypto", d.kycGate ? "Yes" : "No"]];
     return <div className="glass card">{rows.map(([k, v]) => <div className="row-line" key={k}><b>{k}</b><span style={{ wordBreak: "break-all", textAlign: "right" }}>{String(v)}</span></div>)}</div>;
@@ -87,12 +96,27 @@ function Tab({ tab, me }) {
 }
 
 export function SuperAdmin({ ctx }) {
+  const [cfg, setCfg] = useState(null);
   const [tab, setTab] = useState("overview");
-  useEffect(() => { api("/crypto/config").then(c => { window.__explorer = c.explorer; }).catch(() => {}); }, []);
+  useEffect(() => { api("/crypto/config").then(c => { setCfg(c); }).catch(() => {}); }, []);
   return (<>
     <div className="pagehead"><h1>Super Admin</h1><p>Members, KYC, crypto payments, wallets and system health in one place.</p></div>
     <div className="seg wide">{TABS.map(t => (
       <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{tab === t && <motion.i layoutId="supseg" className="segpill" transition={{ type: "spring", stiffness: 400, damping: 32 }} />}<span>{t}</span></button>))}</div>
-    <Tab key={tab} tab={tab} me={ctx.user} />
+    <Tab key={tab} tab={tab} me={ctx.user} cfg={cfg} />
   </>);
+}
+
+function Treasury() {
+  const [data, refresh, error] = useLoad("/super/system");
+  useEffect(() => {
+    const timer = setInterval(refresh, 30000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+  return <section className="glass card" style={{overflowWrap:"anywhere"}}>
+    <h3>Treasury · {data?.chainName}</h3>
+    <p>{data?.treasury || "Receiving address unavailable"}</p>
+    <strong>{error || (data?.rpcOk ? data.treasuryToken + " " + data.symbol + " · " + data.treasuryNative + " native · block " + data.block : "Balance unavailable")}</strong>
+    <button className="mini" title="Refresh treasury" onClick={refresh}><RefreshCw size={16}/></button>
+  </section>;
 }
