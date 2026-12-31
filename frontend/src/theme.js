@@ -1,4 +1,4 @@
-export const getMode = () => { try { return localStorage.getItem("circle-mode") || "system"; } catch { return "system"; } };
+export const getMode = () => { try { return localStorage.getItem("circle-mode") || "dark"; } catch { return "dark"; } };
 export const resolve = m => (m === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : m);
 export const initTheme = () => { document.documentElement.dataset.theme = resolve(getMode()); };
 // Circular "ripple" reveal from the toggle button using the View Transitions API (falls back to an instant swap).

@@ -10,6 +10,8 @@ import { ethers } from "ethers";
 import { query } from "./db.js";
 import { requireAuth } from "./auth.js";
 import { cfg, enabled, provider, readDeposit, refreshTx } from "./crypto.js";
+import superGateways from "./superGateways.js";
+import { checkGatewayHealth, getActiveDefaultEvmGateway, loadRegistryState } from "./gateways.js";
 
 const r = Router();
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -24,13 +26,34 @@ r.use(requireAuth, async (req, res, next) => {
 r.param("id", (_q, res, next, v) => (/^[0-9a-f-]{36}$/i.test(v) ? next() : fail(res, 404, "Not found")));
 r.param("tid", (_q, res, next, v) => (/^\d{1,18}$/.test(v) ? next() : fail(res, 404, "Not found")));
 
+r.use(superGateways);
+
 r.get("/overview", async (_q, res) => {
-  const { rows: [o] } = await query(`SELECT (SELECT COUNT(*) FROM users) AS users,(SELECT COUNT(*) FROM users WHERE kyc_status='pending') AS pending_kyc,
-    (SELECT COUNT(*) FROM wallets) AS wallets,(SELECT COUNT(*) FROM crypto_transactions WHERE chain_id=$1 AND token_address=$2 AND to_address=$3 AND status='confirmed') AS crypto_confirmed,
-    (SELECT COUNT(*) FROM crypto_transactions WHERE chain_id=$1 AND token_address=$2 AND to_address=$3 AND status='pending') AS crypto_pending,
-    (SELECT ISNULL(SUM(amount_units),0) FROM crypto_transactions WHERE chain_id=$1 AND token_address=$2 AND to_address=$3 AND status='confirmed') AS crypto_units,
-    (SELECT COUNT(*) FROM kitties) AS circles,(SELECT COUNT(*) FROM kitties WHERE status='active') AS active_circles`, [cfg.chainId,cfg.token.toLowerCase(),cfg.treasury.toLowerCase()]);
-  res.json({ ...o, decimals: cfg.decimals, symbol: cfg.symbol });
+  const { version, pausedAll, gateways } = await loadRegistryState();
+  const { gateway: active } = await getActiveDefaultEvmGateway();
+  const { rows: [o] } = await query(`SELECT
+    (SELECT COUNT(*) FROM users) AS users,
+    (SELECT COUNT(*) FROM users WHERE kyc_status='pending') AS pending_kyc,
+    (SELECT COUNT(*) FROM wallets) AS wallets,
+    (SELECT COUNT(*) FROM crypto_transactions WHERE status='confirmed') AS crypto_confirmed,
+    (SELECT COUNT(*) FROM crypto_transactions WHERE status='pending') AS crypto_pending,
+    (SELECT ISNULL(SUM(amount_units),0) FROM crypto_transactions WHERE status='confirmed') AS crypto_units,
+    (SELECT COUNT(*) FROM gateway_rotation_requests WHERE status='pending') AS pending_rotations,
+    (SELECT COUNT(*) FROM deposit_claims WHERE status='review') AS pending_claims,
+    (SELECT COUNT(*) FROM kitties) AS circles,
+    (SELECT COUNT(*) FROM kitties WHERE status='active') AS active_circles`);
+  res.json({
+    ...o,
+    decimals: Number(active?.token_decimals ?? cfg.decimals),
+    symbol: active?.token_symbol || cfg.symbol,
+    chainName: active?.display_name || cfg.chainName,
+    treasury: active?.active_treasury || cfg.treasury,
+    treasuryVersion: Number(active?.treasury_version || 1),
+    enabledGateways: gateways.filter(g => g.enabled).length,
+    totalGateways: gateways.length,
+    pausedAll,
+    configVersion: version,
+  });
 });
 
 r.get("/users", async (_q, res) => res.json((await query(`SELECT u.id,u.name,u.email,u.phone,u.role,u.kyc_status,u.kyc_note,CONVERT(varchar(10),u.created_at,23) AS joined,
@@ -73,13 +96,13 @@ r.post("/users/:id/role", async (req, res) => {
   audit(req, `role_${p.data.role}:${req.params.id}`); res.json({ ok: true });
 });
 
-r.get("/crypto", async (_q, res) => res.json((await query(`SELECT TOP 200 t.id,t.tx_hash,t.status,t.reason,t.from_address,t.to_address,CONVERT(varchar(20),t.amount_units) AS amount_units,t.block_number,t.purpose,
-  CONVERT(varchar(19),t.created_at,120) AS at,u.name,u.email FROM crypto_transactions t JOIN users u ON u.id=t.user_id WHERE t.chain_id=$1 AND t.token_address=$2 AND t.to_address=$3 ORDER BY t.id DESC`, [cfg.chainId,cfg.token.toLowerCase(),cfg.treasury.toLowerCase()])).rows
+r.get("/crypto", async (_q, res) => res.json((await query(`SELECT TOP 200 t.id,t.tx_hash,t.status,t.reason,t.from_address,t.to_address,t.gateway_key,t.treasury_version,CONVERT(varchar(20),t.amount_units) AS amount_units,t.block_number,t.purpose,
+  CONVERT(varchar(19),t.created_at,120) AS at,u.name,u.email FROM crypto_transactions t JOIN users u ON u.id=t.user_id ORDER BY t.id DESC`)).rows
   .map(t => ({ ...t, tx_hash: String(t.tx_hash).trim() }))));
 
 r.post("/crypto/:tid/recheck", async (req, res) => {
   const { rows: [t] } = await query("SELECT * FROM crypto_transactions WHERE id=$1", [req.params.tid]);
-  if (!t || Number(t.chain_id)!==cfg.chainId || !same(t.token_address,cfg.token) || !same(t.to_address,cfg.treasury)) return fail(res, 404, "Transaction not found for this configuration");
+  if (!t) return fail(res, 404, "Transaction not found");
   let out;
   try { out = await refreshTx(t); } catch { return fail(res, 503, "Could not reach the blockchain node"); }
   audit(req, `crypto_recheck:${t.id}`); res.json({ status: out.status, reason: out.reason });
@@ -100,8 +123,36 @@ r.get("/audit", async (_q, res) => res.json((await query(`SELECT TOP 200 a.id,a.
   FROM audit_log a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC`)).rows));
 
 r.get("/system", async (_q, res) => {
-  const out = { enabled: enabled(), chainId: cfg.chainId, chainName: cfg.chainName, token: cfg.token, treasury: cfg.treasury, symbol: cfg.symbol, explorer: cfg.explorer, minConf: cfg.minConf, kycGate: process.env.REQUIRE_KYC_FOR_CRYPTO === "1" };
-  if (provider && enabled()) {
+  const { gateway: active, pausedAll } = await getActiveDefaultEvmGateway();
+  const out = active
+    ? {
+      enabled: !pausedAll && !!active.enabled,
+      pausedAll,
+      gatewayKey: active.gateway_key,
+      treasuryVersion: Number(active.treasury_version || 1),
+      chainId: Number(active.chain_id),
+      chainName: active.display_name,
+      token: active.token_address || "",
+      treasury: active.active_treasury || "",
+      symbol: active.token_symbol,
+      explorer: (active.explorer_url || "").replace(/\/$/, ""),
+      minConf: Number(active.min_confirmations),
+      kycGate: process.env.REQUIRE_KYC_FOR_CRYPTO === "1" || !!active.kyc_required,
+    }
+    : { enabled: enabled(), chainId: cfg.chainId, chainName: cfg.chainName, token: cfg.token, treasury: cfg.treasury, symbol: cfg.symbol, explorer: cfg.explorer, minConf: cfg.minConf, kycGate: process.env.REQUIRE_KYC_FOR_CRYPTO === "1" };
+
+  if (active) {
+    const h = await checkGatewayHealth(active);
+    out.rpcOk = h.healthy;
+    if (h.healthy) {
+      out.block = h.block;
+      out.treasuryNative = h.nativeBalance;
+      out.treasuryToken = h.tokenBalance;
+      out.nativeSymbol = h.nativeSymbol;
+    } else if (h.error) {
+      out.error = h.error;
+    }
+  } else if (provider && enabled()) {
     try {
       out.block = await provider.getBlockNumber();
       out.treasuryNative = ethers.formatEther(await provider.getBalance(cfg.treasury));
@@ -110,14 +161,14 @@ r.get("/system", async (_q, res) => {
       out.rpcOk = true;
     } catch (x) { out.rpcOk = false; out.error = x.shortMessage || x.message; }
   }
-  const ton=tonConfig();
-  const relay=testRelay();
-  if(relay){
-    out.relay={sender:relay.sender};
-    try {out.relay.balance=ethers.formatUnits(await relay.balance(),9)}catch{out.relay.balance="unavailable"}
-    out.relay.pending=(await query("SELECT id,status,relay_started FROM payment_intents WHERE relay_reserved=1")).rows[0];
+  const ton = tonConfig();
+  const relay = testRelay();
+  if (relay) {
+    out.relay = { sender: relay.sender };
+    try { out.relay.balance = ethers.formatUnits(await relay.balance(), 9); } catch { out.relay.balance = "unavailable"; }
+    out.relay.pending = (await query("SELECT id,status,relay_started FROM payment_intents WHERE relay_reserved=1")).rows[0];
   }
-  if(ton) out.ton={...ton,state:await treasuryState(ton)};
+  if (ton) out.ton = { ...ton, state: await treasuryState(ton) };
   res.json(out);
 });
 export default r;
